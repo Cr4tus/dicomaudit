@@ -55,15 +55,17 @@ pub struct Record {
     pub status: Status,
 }
 
+// `get` rather than `element_opt`: the latter builds an error with a backtrace for
+// every absent tag, which dominated the run time on large datasets.
 fn get_str(obj: &DefaultDicomObject, tag: Tag) -> Option<String> {
-    let el = obj.element_opt(tag).ok().flatten()?;
+    let el = obj.get(tag)?;
     let s = el.to_str().ok()?;
     let s = s.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     (!s.is_empty()).then(|| s.to_string())
 }
 
 fn get_u32(obj: &DefaultDicomObject, tag: Tag) -> Option<u32> {
-    obj.element_opt(tag).ok().flatten()?.to_int::<u32>().ok()
+    obj.get(tag)?.to_int::<u32>().ok()
 }
 
 fn read_meta(obj: &DefaultDicomObject) -> Meta {
@@ -80,7 +82,7 @@ fn read_meta(obj: &DefaultDicomObject) -> Meta {
 
 /// Hashes the middle frame (index `(frames - 1) / 2`).
 fn hash_pixels(obj: &DefaultDicomObject, frames: u32) -> PixelOutcome {
-    if obj.element_opt(tags::PIXEL_DATA).ok().flatten().is_none() {
+    if obj.get(tags::PIXEL_DATA).is_none() {
         return PixelOutcome::Undecodable("no Pixel Data element".into());
     }
     let rows = get_u32(obj, tags::ROWS).unwrap_or(0) as u64;
