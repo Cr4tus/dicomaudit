@@ -55,7 +55,7 @@ impl FailOn {
 
 #[derive(Debug, clap::Args)]
 pub struct CheckArgs {
-    /// Dataset root; layout is ROOT/<split>/**/*.dcm
+    /// Dataset root; layout is ROOT/SPLIT/**/*.dcm
     pub root: PathBuf,
     /// Only use these split directories (comma separated)
     #[arg(long, value_delimiter = ',', conflicts_with = "split_map")]
