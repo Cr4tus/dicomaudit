@@ -1,10 +1,13 @@
-//! Audit medical-imaging datasets stored as DICOM files for leakage between splits.
+//! Audit medical-imaging datasets stored as DICOM files for leakage between
+//! train, validation and test splits.
 
+pub mod cli;
 pub mod dataset;
 pub mod error;
 pub mod extract;
 pub mod index;
 pub mod pixel;
+pub mod report;
 pub mod rules;
 pub mod scan;
 mod sha256;
