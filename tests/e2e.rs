@@ -1,0 +1,782 @@
+//! End-to-end tests: run the built binary on generated datasets.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use assert_cmd::Command;
+use common::{Image, Spec, write_dicom};
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct Ds {
+    dir: TempDir,
+}
+
+impl Ds {
+    fn new() -> Self {
+        Ds {
+            dir: tempfile::tempdir().expect("tempdir"),
+        }
+    }
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+    fn add(&self, rel: &str, spec: &Spec) -> &Self {
+        write_dicom(&self.root().join(rel), spec);
+        self
+    }
+}
+
+fn bin() -> Command {
+    assert_cmd::cargo::cargo_bin_cmd!("dicomaudit")
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_with(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+    let mut cmd = bin();
+    cmd.arg("check").arg(root).args(args);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run binary");
+    Run {
+        code: out.status.code().expect("exit code"),
+        stdout: String::from_utf8(out.stdout).expect("utf8 stdout"),
+        stderr: String::from_utf8(out.stderr).expect("utf8 stderr"),
+    }
+}
+
+fn run(root: &Path, args: &[&str]) -> Run {
+    run_with(root, args, &[])
+}
+
+/// Runs with `--format json` and returns exit code and parsed report.
+fn run_json(root: &Path, args: &[&str]) -> (i32, Value) {
+    let mut a = vec!["--format", "json"];
+    a.extend_from_slice(args);
+    let r = run(root, &a);
+    let v: Value = serde_json::from_str(&r.stdout)
+        .unwrap_or_else(|e| panic!("bad json: {e}\n{}\nstderr: {}", r.stdout, r.stderr));
+    (r.code, v)
+}
+
+/// (rule, severity, files) for every finding.
+fn findings(v: &Value) -> Vec<(String, String, Vec<String>)> {
+    v["findings"]
+        .as_array()
+        .expect("findings array")
+        .iter()
+        .map(|f| {
+            (
+                f["rule"].as_str().expect("rule").to_string(),
+                f["severity"].as_str().expect("severity").to_string(),
+                f["files"]
+                    .as_array()
+                    .expect("files")
+                    .iter()
+                    .map(|x| x.as_str().expect("file").to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn f(rule: &str, sev: &str, files: &[&str]) -> (String, String, Vec<String>) {
+    (
+        rule.to_string(),
+        sev.to_string(),
+        files.iter().map(|s| s.to_string()).collect(),
+    )
+}
+
+/// A spec with unique SOP/patient/study/series so nothing links by header.
+fn lone(n: u32, seed: u32) -> Spec {
+    Spec::new(n, Some(Image::new(seed)))
+        .patient(&format!("PAT-{n}"))
+        .study(&format!("2.25.9{n}"))
+        .series(&format!("2.25.8{n}"))
+}
+
+// (a)
+#[test]
+fn exact_pixel_copy_across_train_and_val() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1))
+        .add("val/b.dcm", &lone(2, 1))
+        .add("train/c.dcm", &lone(3, 50))
+        .add("val/d.dcm", &lone(4, 60));
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        findings(&v),
+        vec![f(
+            "pixel-near-duplicate",
+            "error",
+            &["train/a.dcm", "val/b.dcm"]
+        )]
+    );
+}
+
+// (b)
+#[test]
+fn resized_and_blurred_copy_across_train_and_val() {
+    let ds = Ds::new();
+    ds.add(
+        "train/a.dcm",
+        &lone(1, 7).clone_with_image(Image::new(7).size(128, 128)),
+    )
+    .add(
+        "val/b.dcm",
+        &lone(2, 7).clone_with_image(Image::new(7).size(96, 96).blurred(2)),
+    )
+    .add("test/c.dcm", &lone(3, 99));
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        findings(&v),
+        vec![f(
+            "pixel-near-duplicate",
+            "error",
+            &["train/a.dcm", "val/b.dcm"]
+        )]
+    );
+}
+
+// (c)
+#[test]
+fn same_patient_different_pixels_is_found_by_header_only() {
+    let ds = Ds::new();
+    // Two patients; each has one image in train and a different one in val.
+    let mk = |n: u32, seed: u32, pid: &str| {
+        Spec::new(n, Some(Image::new(seed)))
+            .patient(pid)
+            .study(&format!("2.25.9{n}"))
+            .series(&format!("2.25.8{n}"))
+    };
+    ds.add("train/p1.dcm", &mk(1, 11, "ALICE"))
+        .add("val/p1.dcm", &mk(2, 12, " alice"))
+        .add("train/p2.dcm", &mk(3, 13, "BOB"))
+        .add("test/p2.dcm", &mk(4, 14, "bob"))
+        .add("train/p3.dcm", &mk(5, 15, "CAROL"))
+        .add("val/p4.dcm", &mk(6, 16, "DAVE"));
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        findings(&v),
+        vec![
+            f("patient-overlap", "error", &["test/p2.dcm", "train/p2.dcm"]),
+            f("patient-overlap", "error", &["train/p1.dcm", "val/p1.dcm"]),
+        ]
+    );
+    // Pixel linkage alone must not see these.
+    let (code, v) = run_json(ds.root(), &["--no-pixels"]);
+    assert_eq!(code, 1);
+    assert_eq!(findings(&v).len(), 2);
+}
+
+// (d)
+#[test]
+fn same_study_uid_across_splits() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 21).study("1.2.840.99"))
+        .add("val/b.dcm", &lone(2, 22).study("1.2.840.99"));
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        findings(&v),
+        vec![f("study-overlap", "error", &["train/a.dcm", "val/b.dcm"])]
+    );
+}
+
+#[test]
+fn series_and_frame_of_reference_overlap() {
+    let ds = Ds::new();
+    ds.add(
+        "train/a.dcm",
+        &lone(1, 21).series("5.5").frame_of_ref("6.6"),
+    )
+    .add("val/b.dcm", &lone(2, 22).series("5.5").frame_of_ref("6.6"));
+    let (_, v) = run_json(ds.root(), &[]);
+    assert_eq!(
+        findings(&v),
+        vec![
+            f("series-overlap", "error", &["train/a.dcm", "val/b.dcm"]),
+            f(
+                "frame-of-reference-overlap",
+                "error",
+                &["train/a.dcm", "val/b.dcm"]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn duplicate_sop_uid_across_and_within_splits() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 31).sop("7.7"))
+        .add("val/b.dcm", &lone(2, 32).sop("7.7"))
+        .add("train/c.dcm", &lone(3, 33).sop("8.8"))
+        .add("train/d.dcm", &lone(4, 34).sop("8.8"));
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        findings(&v),
+        vec![
+            f(
+                "sop-instance-duplicate",
+                "error",
+                &["train/a.dcm", "val/b.dcm"]
+            ),
+            f(
+                "sop-instance-duplicate",
+                "warning",
+                &["train/c.dcm", "train/d.dcm"]
+            ),
+        ]
+    );
+}
+
+// (e)
+#[test]
+fn clean_dataset_exits_zero_with_no_findings() {
+    let ds = Ds::new();
+    for (i, split) in ["train", "val", "test"].into_iter().enumerate() {
+        for k in 0..3u32 {
+            let n = i as u32 * 10 + k;
+            ds.add(&format!("{split}/c{}/{n}.dcm", k % 2), &lone(n, 100 + n));
+        }
+    }
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 0);
+    assert!(findings(&v).is_empty(), "{:?}", findings(&v));
+    assert_eq!(v["summary"]["files_scanned"], 9);
+    let text = run(ds.root(), &[]);
+    assert_eq!(text.code, 0);
+    assert!(
+        text.stdout
+            .contains("Summary: 0 errors, 0 warnings, 0 info")
+    );
+}
+
+// (f)
+#[test]
+fn garbage_and_truncated_files_warn_without_crashing() {
+    let ds = Ds::new();
+    ds.add("train/ok.dcm", &lone(1, 41))
+        .add("val/ok.dcm", &lone(2, 42));
+    fs::write(ds.root().join("train/garbage.dcm"), b"definitely not dicom").unwrap();
+    let valid = fs::read(ds.root().join("val/ok.dcm")).unwrap();
+    fs::write(ds.root().join("val/trunc.dcm"), &valid[..valid.len() / 2]).unwrap();
+    fs::write(ds.root().join("val/notes.txt"), b"ignored").unwrap();
+    let r = run(ds.root(), &["--format", "json"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(!r.stderr.contains("panicked"));
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(
+        findings(&v),
+        vec![
+            f("unreadable-file", "warning", &["train/garbage.dcm"]),
+            f("unreadable-file", "warning", &["val/trunc.dcm"]),
+        ]
+    );
+    assert_eq!(v["summary"]["files_scanned"], 4);
+    let r = run(ds.root(), &["--fail-on", "warning"]);
+    assert_eq!(r.code, 1);
+}
+
+// (g)
+#[test]
+fn json_is_valid_documented_schema_and_deterministic() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1).patient("X"))
+        .add("val/b.dcm", &lone(2, 1).patient("x"))
+        .add("test/c.dcm", &lone(3, 5))
+        .add("train/d.dcm", &Spec::new(4, None));
+    let args = ["--format", "json"];
+    let one = run(ds.root(), &args);
+    let two = run(ds.root(), &args);
+    let single = run_with(ds.root(), &args, &[("RAYON_NUM_THREADS", "1")]);
+    let many = run_with(ds.root(), &args, &[("RAYON_NUM_THREADS", "8")]);
+    assert_eq!(one.stdout, two.stdout);
+    assert_eq!(one.stdout, single.stdout);
+    assert_eq!(one.stdout, many.stdout);
+    let v: Value = serde_json::from_str(&one.stdout).unwrap();
+    validate_schema(&v);
+    assert!(!one.stdout.contains("elapsed"));
+    // Text output (minus the timing in the last line) is also stable across thread counts.
+    let strip = |s: &str| {
+        s.lines()
+            .filter(|l| !l.starts_with("Summary:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let t1 = run_with(ds.root(), &[], &[("RAYON_NUM_THREADS", "1")]);
+    let t8 = run_with(ds.root(), &[], &[("RAYON_NUM_THREADS", "8")]);
+    assert_eq!(strip(&t1.stdout), strip(&t8.stdout));
+}
+
+/// Checks the structure documented in docs/output-schema.md.
+fn validate_schema(v: &Value) {
+    let obj = v.as_object().expect("object");
+    let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    for k in ["schema_version", "tool", "settings", "summary", "findings"] {
+        assert!(keys.contains(&k), "missing {k}");
+    }
+    assert_eq!(obj.len(), 5);
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["tool"]["name"], "dicomaudit");
+    assert!(v["tool"]["version"].is_string());
+    let s = &v["settings"];
+    assert!(s["splits"].is_null() || s["splits"].is_array());
+    assert!(s["split_map"].is_boolean());
+    assert!(s["hash_threshold"].is_u64());
+    assert!(s["pixels"].is_boolean());
+    assert!(s["show_ids"].is_boolean());
+    assert!(["error", "warning", "never"].contains(&s["fail_on"].as_str().unwrap()));
+    let sum = &v["summary"];
+    assert!(sum["files_scanned"].is_u64());
+    assert!(
+        sum["files_by_split"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_u64)
+    );
+    assert!(sum["findings_total"].is_u64());
+    for k in ["error", "warning", "info"] {
+        assert!(sum["findings_by_severity"][k].is_u64(), "{k}");
+    }
+    assert!(
+        sum["findings_by_rule"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_u64)
+    );
+    let rules = [
+        "insufficient-splits",
+        "unreadable-file",
+        "missing-patient-id",
+        "patient-overlap",
+        "study-overlap",
+        "series-overlap",
+        "frame-of-reference-overlap",
+        "sop-instance-duplicate",
+        "undecodable-pixels",
+        "pixel-near-duplicate",
+    ];
+    let list = v["findings"].as_array().unwrap();
+    assert_eq!(list.len() as u64, sum["findings_total"].as_u64().unwrap());
+    for item in list {
+        let o = item.as_object().unwrap();
+        assert_eq!(o.len(), 6, "{item}");
+        assert!(rules.contains(&item["rule"].as_str().unwrap()));
+        assert!(["error", "warning", "info"].contains(&item["severity"].as_str().unwrap()));
+        assert!(item["message"].is_string());
+        assert!(
+            item["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(Value::is_string)
+        );
+        assert!(
+            item["splits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(Value::is_string)
+        );
+        assert!(item["key"].is_null() || item["key"].is_string());
+    }
+}
+
+// (h)
+#[test]
+fn fail_on_matrix() {
+    let mk = |kind: &str| {
+        let ds = Ds::new();
+        ds.add("train/a.dcm", &lone(1, 61))
+            .add("val/b.dcm", &lone(2, 62));
+        match kind {
+            "clean" => {}
+            "warning" => fs::write(ds.root().join("val/bad.dcm"), b"junk").unwrap(),
+            "error" => {
+                ds.add("test/c.dcm", &lone(3, 63).study("2.25.91"));
+            }
+            _ => unreachable!(),
+        }
+        ds
+    };
+    let expected = [
+        ("clean", [0, 0, 0]),
+        ("warning", [0, 1, 0]),
+        ("error", [1, 1, 0]),
+    ];
+    for (kind, codes) in expected {
+        let ds = mk(kind);
+        for (policy, code) in ["error", "warning", "never"].into_iter().zip(codes) {
+            let r = run(ds.root(), &["--fail-on", policy]);
+            assert_eq!(r.code, code, "{kind} / --fail-on {policy}\n{}", r.stdout);
+        }
+    }
+}
+
+#[test]
+fn default_fail_on_is_error() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 61))
+        .add("val/b.dcm", &lone(2, 62));
+    fs::write(ds.root().join("val/bad.dcm"), b"junk").unwrap();
+    assert_eq!(run(ds.root(), &[]).code, 0);
+}
+
+// (i)
+#[test]
+fn split_map_mode() {
+    let ds = Ds::new();
+    // Flat layout: split comes only from the map.
+    ds.add("a.dcm", &lone(1, 71).patient("SAME"))
+        .add("sub/b.dcm", &lone(2, 72).patient("same"))
+        .add("c.dcm", &lone(3, 73))
+        .add("ignored.dcm", &lone(4, 74).patient("SAME"));
+    let map = ds.root().join("map.json");
+    fs::write(
+        &map,
+        r#"{"a.dcm":"train","sub/b.dcm":"val","c.dcm":"train"}"#,
+    )
+    .unwrap();
+    let (code, v) = run_json(ds.root(), &["--split-map", map.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        findings(&v),
+        vec![f("patient-overlap", "error", &["a.dcm", "sub/b.dcm"])]
+    );
+    assert_eq!(v["settings"]["split_map"], true);
+    assert_eq!(v["summary"]["files_scanned"], 3);
+    // Mutually exclusive with --splits.
+    let r = run(
+        ds.root(),
+        &["--split-map", map.to_str().unwrap(), "--splits", "train"],
+    );
+    assert_eq!(r.code, 2);
+    // Bad maps are I/O errors.
+    fs::write(&map, r#"{"missing.dcm":"train"}"#).unwrap();
+    assert_eq!(
+        run(ds.root(), &["--split-map", map.to_str().unwrap()]).code,
+        2
+    );
+    assert_eq!(
+        run(ds.root(), &["--split-map", "/nonexistent/map.json"]).code,
+        2
+    );
+}
+
+#[test]
+fn splits_option_restricts_the_audit() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 81).patient("P"))
+        .add("val/b.dcm", &lone(2, 82).patient("P"))
+        .add("test/c.dcm", &lone(3, 83));
+    let (code, v) = run_json(ds.root(), &["--splits", "train,test"]);
+    assert_eq!(code, 0);
+    assert!(findings(&v).is_empty());
+    assert_eq!(
+        v["settings"]["splits"],
+        serde_json::json!(["train", "test"])
+    );
+    assert_eq!(run(ds.root(), &["--splits", "train,nope"]).code, 2);
+}
+
+// (j)
+#[cfg(unix)]
+#[test]
+fn dataset_is_never_modified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1).patient("P"))
+        .add("val/b.dcm", &lone(2, 1).patient("P"));
+    fs::write(ds.root().join("val/bad.dcm"), b"junk").unwrap();
+
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        let mut out = BTreeMap::new();
+        for e in walkdir::WalkDir::new(root) {
+            let e = e.unwrap();
+            let meta = e.metadata().unwrap();
+            let content = if meta.is_file() {
+                fs::read(e.path()).unwrap()
+            } else {
+                Vec::new()
+            };
+            out.insert(e.path().to_path_buf(), (content, meta.modified().unwrap()));
+        }
+        out
+    }
+    let set_modes = |file: u32, dir: u32| {
+        for e in walkdir::WalkDir::new(ds.root()).contents_first(true) {
+            let e = e.unwrap();
+            let mode = if e.file_type().is_dir() { dir } else { file };
+            fs::set_permissions(e.path(), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    let before = snapshot(ds.root());
+    set_modes(0o444, 0o555);
+    let r = run(ds.root(), &["--fail-on", "never"]);
+    let r_json = run(ds.root(), &["--fail-on", "never", "--format", "json"]);
+    set_modes(0o644, 0o755); // restore so the temp dir can be removed
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r_json.code, 0);
+    assert!(r.stdout.contains("patient-overlap"));
+    assert_eq!(before, snapshot(ds.root()));
+}
+
+// (k)
+#[test]
+fn five_thousand_tiny_files_finish_quickly() {
+    let ds = Ds::new();
+    let splits = ["train", "val", "test"];
+    for i in 0..5000u32 {
+        let spec = Spec::new(i, Some(Image::new(1000 + i).size(16, 16).bits(8)))
+            .patient(&format!("PAT-{i}"))
+            .study(&format!("2.25.9{i}"));
+        write_dicom(
+            &ds.root()
+                .join(format!("{}/{i}.dcm", splits[(i % 3) as usize])),
+            &spec,
+        );
+    }
+    let start = Instant::now();
+    let (code, v) = run_json(ds.root(), &["--fail-on", "never"]);
+    let elapsed = start.elapsed();
+    assert_eq!(code, 0);
+    assert_eq!(v["summary"]["files_scanned"], 5000);
+    let patient_findings = findings(&v)
+        .iter()
+        .filter(|x| x.0 == "patient-overlap")
+        .count();
+    assert_eq!(patient_findings, 0);
+    eprintln!(
+        "5000 files: {:.2?}, {} findings ({} pixel-near-duplicate)",
+        elapsed,
+        findings(&v).len(),
+        findings(&v)
+            .iter()
+            .filter(|x| x.0 == "pixel-near-duplicate")
+            .count()
+    );
+    // Measured on the development machine; generous bound, not a benchmark.
+    assert!(elapsed < Duration::from_secs(60), "took {elapsed:?}");
+}
+
+#[test]
+fn pixels_can_be_skipped() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1))
+        .add("val/b.dcm", &lone(2, 1));
+    let (code, v) = run_json(ds.root(), &["--no-pixels"]);
+    assert_eq!(code, 0);
+    assert!(findings(&v).is_empty());
+    assert_eq!(v["settings"]["pixels"], false);
+}
+
+// Negative controls.
+
+#[test]
+fn different_patients_with_similar_but_distinct_pixels_are_not_flagged() {
+    let ds = Ds::new();
+    // Neighbouring seeds give different blob layouts of similar overall look.
+    for i in 0..10u32 {
+        let split = ["train", "val", "test"][(i % 3) as usize];
+        ds.add(&format!("{split}/{i}.dcm"), &lone(i, 300 + i));
+    }
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 0, "{:?}", findings(&v));
+    assert!(findings(&v).is_empty());
+}
+
+#[test]
+fn same_patient_within_a_single_split_is_not_flagged() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 91).patient("P").study("9.9"))
+        .add("train/b.dcm", &lone(2, 92).patient("P").study("9.9"))
+        .add("val/c.dcm", &lone(3, 93));
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 0);
+    assert!(findings(&v).is_empty());
+}
+
+#[test]
+fn absent_uids_and_ids_never_link_files() {
+    let ds = Ds::new();
+    // No patient, study, series or frame of reference at all.
+    ds.add("train/a.dcm", &Spec::new(1, Some(Image::new(95))))
+        .add("val/b.dcm", &Spec::new(2, Some(Image::new(96))));
+    let (code, v) = run_json(ds.root(), &["--fail-on", "warning"]);
+    let got = findings(&v);
+    assert_eq!(code, 1);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "missing-patient-id");
+    assert_eq!(got[0].2, vec!["train/a.dcm", "val/b.dcm"]);
+}
+
+#[test]
+fn different_issuers_keep_equal_patient_ids_apart() {
+    let ds = Ds::new();
+    ds.add(
+        "train/a.dcm",
+        &lone(1, 97).patient("007").issuer("HOSPITAL-A"),
+    )
+    .add(
+        "val/b.dcm",
+        &lone(2, 98).patient("007").issuer("HOSPITAL-B"),
+    );
+    let (code, v) = run_json(ds.root(), &[]);
+    assert_eq!(code, 0);
+    assert!(findings(&v).is_empty());
+}
+
+#[test]
+fn single_split_and_empty_dataset_warn() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1));
+    let (code, v) = run_json(ds.root(), &["--fail-on", "warning"]);
+    assert_eq!(code, 1);
+    assert_eq!(findings(&v), vec![f("insufficient-splits", "warning", &[])]);
+    let empty = Ds::new();
+    let (code, v) = run_json(empty.root(), &[]);
+    assert_eq!(code, 0);
+    assert_eq!(findings(&v)[0].0, "insufficient-splits");
+}
+
+#[test]
+fn patient_ids_are_hidden_unless_show_ids() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1).patient("Jane^Doe-12345"))
+        .add("val/b.dcm", &lone(2, 2).patient("jane^doe-12345"));
+    for fmt in ["text", "json"] {
+        let r = run(ds.root(), &["--format", fmt]);
+        assert!(
+            !r.stdout.to_lowercase().contains("jane"),
+            "{fmt}: {}",
+            r.stdout
+        );
+        assert!(r.stdout.contains("patient-overlap"));
+    }
+    let shown = run(ds.root(), &["--show-ids"]);
+    assert!(shown.stdout.contains("jane^doe-12345"));
+}
+
+#[test]
+fn usage_and_io_errors_exit_two() {
+    assert_eq!(run(Path::new("/nonexistent/dataset"), &[]).code, 2);
+    let ds = Ds::new();
+    assert_eq!(run(ds.root(), &["--hash-threshold", "99"]).code, 2);
+    assert_eq!(run(ds.root(), &["--format", "xml"]).code, 2);
+    let missing_arg = bin().arg("check").output().unwrap();
+    assert_eq!(missing_arg.status.code(), Some(2));
+    let r = run(Path::new("/nonexistent/dataset"), &[]);
+    assert!(r.stderr.starts_with("error:"), "{}", r.stderr);
+}
+
+#[test]
+fn hash_threshold_option_is_honoured() {
+    use dicomaudit::dataset::DatasetFile;
+    use dicomaudit::extract::{PixelOutcome, Status, read_record};
+    use dicomaudit::pixel::hamming;
+
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1)).add(
+        "val/b.dcm",
+        &lone(2, 1).clone_with_image(Image::new(1).size(40, 40).blurred(3)),
+    );
+    let hash_of = |rel: &str| {
+        let rec = read_record(
+            &DatasetFile {
+                rel: rel.into(),
+                abs: ds.root().join(rel),
+                split: "x".into(),
+            },
+            true,
+        );
+        match rec.status {
+            Status::Parsed {
+                pixel: PixelOutcome::Hashed(sig),
+                ..
+            } => sig.hash,
+            other => panic!("{other:?}"),
+        }
+    };
+    let d = hamming(hash_of("train/a.dcm"), hash_of("val/b.dcm"));
+    assert!(d > 0, "need a pair with a non-zero distance for this test");
+    let at = run_json(ds.root(), &["--hash-threshold", &d.to_string()]);
+    assert_eq!(at.0, 1, "distance == threshold must be flagged");
+    let below = run_json(ds.root(), &["--hash-threshold", &(d - 1).to_string()]);
+    assert_eq!(below.0, 0, "distance == threshold + 1 must not be flagged");
+    assert_eq!(below.1["settings"]["hash_threshold"], d - 1);
+}
+
+// Fuzz-lite: damaged copies of a valid file must never crash the tool.
+#[test]
+fn truncated_and_byte_flipped_files_never_panic() {
+    let ds = Ds::new();
+    ds.add(
+        "train/valid.dcm",
+        &lone(1, 5).study("1.1").frame_of_ref("2.2"),
+    )
+    .add("val/other.dcm", &lone(2, 6));
+    let valid = fs::read(ds.root().join("train/valid.dcm")).unwrap();
+
+    let fuzz = Ds::new();
+    fs::create_dir_all(fuzz.root().join("train")).unwrap();
+    fs::create_dir_all(fuzz.root().join("val")).unwrap();
+    for (n, cut) in (0..valid.len())
+        .step_by((valid.len() / 150).max(1))
+        .enumerate()
+    {
+        fs::write(
+            fuzz.root().join(format!("train/trunc{n}.dcm")),
+            &valid[..cut],
+        )
+        .unwrap();
+    }
+    let mut state = 0x9E3779B97F4A7C15u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for i in 0..300 {
+        let mut bytes = valid.clone();
+        for _ in 0..(1 + i % 8) {
+            let pos = (next() % bytes.len() as u64) as usize;
+            bytes[pos] ^= (next() % 255 + 1) as u8;
+        }
+        fs::write(fuzz.root().join(format!("val/flip{i}.dcm")), &bytes).unwrap();
+    }
+    let r = run(fuzz.root(), &["--fail-on", "never"]);
+    assert_eq!(r.code, 0, "stderr: {}", r.stderr);
+    assert!(!r.stderr.contains("panicked"), "{}", r.stderr);
+    assert!(!r.stdout.is_empty());
+}
+
+trait WithImage {
+    fn clone_with_image(&self, image: Image) -> Spec;
+}
+impl WithImage for Spec {
+    fn clone_with_image(&self, image: Image) -> Spec {
+        let mut s = self.clone();
+        s.image = Some(image);
+        s
+    }
+}
