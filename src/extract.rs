@@ -114,6 +114,21 @@ fn hash_pixels(obj: &DefaultDicomObject, frames: u32) -> PixelOutcome {
     }
 }
 
+/// Error text with its causes, minus the absolute file path (the report
+/// already names the file relative to the dataset root).
+fn describe(err: &dyn std::error::Error, path: &Path) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = err.source();
+    while let Some(e) = source {
+        parts.push(e.to_string());
+        source = e.source();
+    }
+    let text = parts.join(": ");
+    let shown = path.display().to_string();
+    text.replace(&format!("'{shown}'"), "<file>")
+        .replace(&shown, "<file>")
+}
+
 fn read_status(path: &Path, pixels: bool) -> Status {
     let mut options = OpenFileOptions::new();
     if !pixels {
@@ -121,7 +136,7 @@ fn read_status(path: &Path, pixels: bool) -> Status {
     }
     let obj = match options.open_file(path) {
         Ok(o) => o,
-        Err(e) => return Status::Unreadable(e.to_string()),
+        Err(e) => return Status::Unreadable(describe(&e, path)),
     };
     let meta = read_meta(&obj);
     let pixel = if pixels {
@@ -224,7 +239,14 @@ mod tests {
         std::fs::write(d.path().join("empty.dcm"), b"").unwrap();
         for name in ["g.dcm", "t.dcm", "empty.dcm"] {
             let r = read(d.path(), name, true);
-            assert!(matches!(r.status, Status::Unreadable(_)), "{name}");
+            let Status::Unreadable(why) = &r.status else {
+                panic!("{name} should be unreadable");
+            };
+            assert!(!why.is_empty());
+            assert!(
+                !why.contains(d.path().to_str().unwrap()),
+                "absolute path leaked: {why}"
+            );
         }
     }
 
