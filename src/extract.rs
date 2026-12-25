@@ -1,0 +1,295 @@
+//! Reads one DICOM file into a plain [`Record`]. This is the only module that
+//! touches `dicom-rs` types.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+
+use dicom_dictionary_std::tags;
+use dicom_object::{DefaultDicomObject, OpenFileOptions, Tag};
+use dicom_pixeldata::PixelDecoder;
+
+use crate::dataset::DatasetFile;
+use crate::pixel::{PixelSig, signature};
+
+/// Refuse to decode frames larger than this many pixels (guards memory use on
+/// corrupt headers).
+const MAX_PIXELS: u64 = 1 << 28;
+
+/// Header values the rules need. Empty values are `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Meta {
+    pub patient_id: Option<String>,
+    pub issuer: Option<String>,
+    pub study_uid: Option<String>,
+    pub series_uid: Option<String>,
+    pub frame_of_reference_uid: Option<String>,
+    pub sop_instance_uid: Option<String>,
+    pub frames: u32,
+}
+
+/// What happened when pixel data was processed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PixelOutcome {
+    /// `--no-pixels`.
+    NotRequested,
+    Hashed(PixelSig),
+    /// Could not be decoded or hashed; carries the reason.
+    Undecodable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// Not valid DICOM or truncated; carries the parse error.
+    Unreadable(String),
+    Parsed {
+        meta: Meta,
+        pixel: PixelOutcome,
+    },
+}
+
+/// One audited file after reading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub rel: String,
+    pub split: String,
+    pub status: Status,
+}
+
+fn get_str(obj: &DefaultDicomObject, tag: Tag) -> Option<String> {
+    let el = obj.element_opt(tag).ok().flatten()?;
+    let s = el.to_str().ok()?;
+    let s = s.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+fn get_u32(obj: &DefaultDicomObject, tag: Tag) -> Option<u32> {
+    obj.element_opt(tag).ok().flatten()?.to_int::<u32>().ok()
+}
+
+fn read_meta(obj: &DefaultDicomObject) -> Meta {
+    Meta {
+        patient_id: get_str(obj, tags::PATIENT_ID),
+        issuer: get_str(obj, tags::ISSUER_OF_PATIENT_ID),
+        study_uid: get_str(obj, tags::STUDY_INSTANCE_UID),
+        series_uid: get_str(obj, tags::SERIES_INSTANCE_UID),
+        frame_of_reference_uid: get_str(obj, tags::FRAME_OF_REFERENCE_UID),
+        sop_instance_uid: get_str(obj, tags::SOP_INSTANCE_UID),
+        frames: get_u32(obj, tags::NUMBER_OF_FRAMES).unwrap_or(1).max(1),
+    }
+}
+
+/// Hashes the middle frame (index `(frames - 1) / 2`).
+fn hash_pixels(obj: &DefaultDicomObject, frames: u32) -> PixelOutcome {
+    if obj.element_opt(tags::PIXEL_DATA).ok().flatten().is_none() {
+        return PixelOutcome::Undecodable("no Pixel Data element".into());
+    }
+    let rows = get_u32(obj, tags::ROWS).unwrap_or(0) as u64;
+    let cols = get_u32(obj, tags::COLUMNS).unwrap_or(0) as u64;
+    if rows * cols > MAX_PIXELS {
+        return PixelOutcome::Undecodable(format!("image too large ({cols}x{rows})"));
+    }
+    let frame = (frames - 1) / 2;
+    let decoded = match obj.decode_pixel_data_frame(frame) {
+        Ok(d) => d,
+        Err(e) => return PixelOutcome::Undecodable(e.to_string()),
+    };
+    let (w, h) = (decoded.columns() as usize, decoded.rows() as usize);
+    let spp = decoded.samples_per_pixel().max(1) as usize;
+    let samples: Vec<f32> = match decoded.to_vec_frame(0) {
+        Ok(v) => v,
+        Err(e) => return PixelOutcome::Undecodable(e.to_string()),
+    };
+    // Multi-channel images are averaged to one channel.
+    let gray: Vec<f32> = if spp == 1 {
+        samples
+    } else {
+        samples
+            .chunks_exact(spp)
+            .map(|px| px.iter().sum::<f32>() / spp as f32)
+            .collect()
+    };
+    match signature(&gray, w, h) {
+        Ok(sig) => PixelOutcome::Hashed(sig),
+        Err(e) => PixelOutcome::Undecodable(e.to_string()),
+    }
+}
+
+fn read_status(path: &Path, pixels: bool) -> Status {
+    let mut options = OpenFileOptions::new();
+    if !pixels {
+        options = options.read_until(tags::PIXEL_DATA);
+    }
+    let obj = match options.open_file(path) {
+        Ok(o) => o,
+        Err(e) => return Status::Unreadable(e.to_string()),
+    };
+    let meta = read_meta(&obj);
+    let pixel = if pixels {
+        hash_pixels(&obj, meta.frames)
+    } else {
+        PixelOutcome::NotRequested
+    };
+    Status::Parsed { meta, pixel }
+}
+
+/// Reads one file. Never panics: a panic inside the DICOM parser is reported
+/// as an unreadable file.
+pub fn read_record(file: &DatasetFile, pixels: bool) -> Record {
+    // AssertUnwindSafe: the closure only borrows read-only data and returns an owned value.
+    let status = catch_unwind(AssertUnwindSafe(|| read_status(&file.abs, pixels)))
+        .unwrap_or_else(|_| Status::Unreadable("internal error while parsing file".into()));
+    Record {
+        rel: file.rel.clone(),
+        split: file.split.clone(),
+        status,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{Image, Spec, write_dicom};
+    use crate::pixel::hamming;
+    use dicom_dictionary_std::uids;
+
+    fn read(dir: &Path, name: &str, pixels: bool) -> Record {
+        read_record(
+            &DatasetFile {
+                rel: name.into(),
+                abs: dir.join(name),
+                split: "train".into(),
+            },
+            pixels,
+        )
+    }
+
+    fn parsed(r: &Record) -> (&Meta, &PixelOutcome) {
+        match &r.status {
+            Status::Parsed { meta, pixel } => (meta, pixel),
+            Status::Unreadable(e) => panic!("unreadable: {e}"),
+        }
+    }
+
+    #[test]
+    fn reads_header_fields() {
+        let d = tempfile::tempdir().unwrap();
+        let spec = Spec::new(1, Some(Image::new(1)))
+            .patient("P1")
+            .issuer("HOSP")
+            .study("1.2.3")
+            .series("1.2.3.4")
+            .frame_of_ref("1.9");
+        write_dicom(&d.path().join("a.dcm"), &spec);
+        let r = read(d.path(), "a.dcm", true);
+        let (m, p) = parsed(&r);
+        assert_eq!(m.patient_id.as_deref(), Some("P1"));
+        assert_eq!(m.issuer.as_deref(), Some("HOSP"));
+        assert_eq!(m.study_uid.as_deref(), Some("1.2.3"));
+        assert_eq!(m.series_uid.as_deref(), Some("1.2.3.4"));
+        assert_eq!(m.frame_of_reference_uid.as_deref(), Some("1.9"));
+        assert_eq!(m.sop_instance_uid.as_deref(), Some("2.25.1"));
+        assert_eq!(m.frames, 1);
+        assert!(matches!(p, PixelOutcome::Hashed(_)));
+    }
+
+    #[test]
+    fn missing_tags_are_none() {
+        let d = tempfile::tempdir().unwrap();
+        write_dicom(&d.path().join("a.dcm"), &Spec::new(1, None));
+        let r = read(d.path(), "a.dcm", false);
+        let (m, p) = parsed(&r);
+        assert_eq!(m.patient_id, None);
+        assert_eq!(m.study_uid, None);
+        assert_eq!(*p, PixelOutcome::NotRequested);
+    }
+
+    #[test]
+    fn no_pixel_data_is_undecodable_with_reason() {
+        let d = tempfile::tempdir().unwrap();
+        write_dicom(&d.path().join("a.dcm"), &Spec::new(1, None));
+        let r = read(d.path(), "a.dcm", true);
+        match parsed(&r).1 {
+            PixelOutcome::Undecodable(why) => assert!(why.contains("Pixel Data")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn garbage_and_truncated_files_are_unreadable() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("g.dcm"), b"this is not dicom").unwrap();
+        write_dicom(&d.path().join("ok.dcm"), &Spec::new(1, Some(Image::new(1))));
+        let bytes = std::fs::read(d.path().join("ok.dcm")).unwrap();
+        std::fs::write(d.path().join("t.dcm"), &bytes[..bytes.len() / 2]).unwrap();
+        std::fs::write(d.path().join("empty.dcm"), b"").unwrap();
+        for name in ["g.dcm", "t.dcm", "empty.dcm"] {
+            let r = read(d.path(), name, true);
+            assert!(matches!(r.status, Status::Unreadable(_)), "{name}");
+        }
+    }
+
+    #[test]
+    fn bit_depths_hash_to_the_same_signature_region() {
+        let d = tempfile::tempdir().unwrap();
+        let mut hashes = Vec::new();
+        for (i, bits) in [8u16, 12, 16].into_iter().enumerate() {
+            let name = format!("{bits}.dcm");
+            write_dicom(
+                &d.path().join(&name),
+                &Spec::new(i as u32, Some(Image::new(4).bits(bits))),
+            );
+            let r = read(d.path(), &name, true);
+            match parsed(&r).1 {
+                PixelOutcome::Hashed(s) => hashes.push(s.hash),
+                other => panic!("{bits}: {other:?}"),
+            }
+        }
+        assert!(hamming(hashes[0], hashes[1]) <= 4);
+        assert!(hamming(hashes[1], hashes[2]) <= 4);
+    }
+
+    #[test]
+    fn multiframe_hashes_the_middle_frame() {
+        let d = tempfile::tempdir().unwrap();
+        write_dicom(
+            &d.path().join("multi.dcm"),
+            &Spec::new(1, Some(Image::new(10).frames(3))),
+        );
+        // Frame 1 of the multi-frame file uses seed 11.
+        write_dicom(
+            &d.path().join("single.dcm"),
+            &Spec::new(2, Some(Image::new(11))),
+        );
+        let m = read(d.path(), "multi.dcm", true);
+        let s = read(d.path(), "single.dcm", true);
+        assert_eq!(parsed(&m).0.frames, 3);
+        let (PixelOutcome::Hashed(a), PixelOutcome::Hashed(b)) = (parsed(&m).1, parsed(&s).1)
+        else {
+            panic!("expected hashes");
+        };
+        assert_eq!(a.hash, b.hash);
+    }
+
+    #[test]
+    fn other_uncompressed_transfer_syntaxes_are_readable() {
+        let d = tempfile::tempdir().unwrap();
+        for (i, ts) in [
+            uids::IMPLICIT_VR_LITTLE_ENDIAN,
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            "1.2.840.10008.1.2.2", // Explicit VR Big Endian (retired, constant deprecated)
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("{i}.dcm");
+            let spec = Spec::new(i as u32, Some(Image::new(5)))
+                .patient("X")
+                .transfer_syntax(ts);
+            write_dicom(&d.path().join(&name), &spec);
+            let r = read(d.path(), &name, true);
+            let (m, p) = parsed(&r);
+            assert_eq!(m.patient_id.as_deref(), Some("X"), "{ts}");
+            assert!(matches!(p, PixelOutcome::Hashed(_)), "{ts}: {p:?}");
+        }
+    }
+}
