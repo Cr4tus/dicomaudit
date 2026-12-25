@@ -14,7 +14,7 @@ pub const THUMB: usize = 16;
 
 /// Maximum mean absolute difference (0..1 scale) between two thumbnails for a
 /// candidate hash match to be confirmed.
-pub const CONFIRM_MAX_MAD: f32 = 0.10;
+pub const CONFIRM_MAX_MAD: f32 = 0.05;
 
 /// Fingerprint of one frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
