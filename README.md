@@ -10,7 +10,7 @@ If images of the same patient end up in more than one split, a model is evaluate
 
 `dicomaudit` reads those headers and also compares pixels, and reports every link it finds between splits.
 
-[`labelint`](https://crates.io/crates/labelint) is a separate linter for general computer-vision datasets that finds pixel-level duplicates across splits. It does not read `.dcm` files (the author of this project checked this on a synthetic dataset). The two tools are complementary; `dicomaudit` does not lint labels.
+[`labelint`](https://crates.io/crates/labelint) is a separate linter for general computer-vision datasets that finds pixel-level duplicates across splits. In a test with `labelint` 0.18.0, a folder of `.dcm` files was not loaded ("no images in class folders"), and it cannot link images by `PatientID`. The two tools are complementary; `dicomaudit` does not lint labels.
 
 ## Install
 
@@ -155,4 +155,6 @@ cargo test --all-features
 
 Test fixtures are generated at test time; no DICOM files are committed.
 
-TODO: choose a license.
+## License
+
+MIT. See [LICENSE](LICENSE).

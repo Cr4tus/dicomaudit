@@ -3,6 +3,7 @@ name = "dicomaudit"
 version = "0.1.0"
 edition = "2024"
 description = "Audit DICOM datasets for train/val/test leakage"
+license = "MIT"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
