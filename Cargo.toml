@@ -6,7 +6,6 @@ description = "Audit DICOM datasets for train/val/test leakage"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
-dicom-core = "0.10.1"
 dicom-dictionary-std = "0.10.1"
 dicom-object = "0.10.1"
 dicom-pixeldata = "0.10.1"
@@ -18,6 +17,6 @@ walkdir = "3.1.1"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
-predicates = "3.1.4"
+dicom-core = "0.10.1"
 proptest = "1.12.0"
 tempfile = "3.27.0"
