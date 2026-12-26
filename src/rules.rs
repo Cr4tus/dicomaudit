@@ -10,7 +10,7 @@ use crate::pixel::{PixelSig, confirm};
 use crate::sha256::sha256_hex;
 
 /// Default maximum dHash Hamming distance (out of 64 bits) for near-duplicates.
-pub const DEFAULT_HASH_THRESHOLD: u32 = 8;
+pub const DEFAULT_HASH_THRESHOLD: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -206,10 +206,19 @@ fn pixel_findings(records: &[Record], threshold: u32) -> Vec<Finding> {
         })
         .collect();
     let hashes: Vec<u64> = hashed.iter().map(|(_, s)| s.hash).collect();
+    let mut out = Vec::new();
+    // Within-split matches are grouped into clusters. Cross-split matches are
+    // reported as direct pairs: chaining them would let similar-looking slices
+    // of different patients join unrelated images into one large false cluster.
     let mut parent: Vec<usize> = (0..hashed.len()).collect();
     let mut linked = vec![false; hashed.len()];
+    let mut cross: Vec<(&Record, &Record)> = Vec::new();
     for (i, j) in near_pairs(&hashes, threshold) {
-        if confirm(hashed[i].1, hashed[j].1) {
+        if !confirm(hashed[i].1, hashed[j].1) {
+            continue;
+        }
+        let (a, b) = (hashed[i].0, hashed[j].0);
+        if a.split == b.split {
             let (ri, rj) = (
                 union_find_root(&mut parent, i),
                 union_find_root(&mut parent, j),
@@ -217,8 +226,24 @@ fn pixel_findings(records: &[Record], threshold: u32) -> Vec<Finding> {
             parent[ri.max(rj)] = ri.min(rj);
             linked[i] = true;
             linked[j] = true;
+        } else {
+            cross.push((a, b));
         }
     }
+    for (a, b) in cross {
+        let mut files = vec![a.rel.clone(), b.rel.clone()];
+        files.sort();
+        let splits = sorted_unique([&a.split, &b.split].into_iter());
+        out.push(Finding {
+            rule: Rule::PixelNearDuplicate,
+            severity: Severity::Error,
+            message: format!("near-identical pixels across splits: {}", splits.join(", ")),
+            files,
+            splits,
+            key: None,
+        });
+    }
+    out.sort_by(|x, y| x.files.cmp(&y.files));
     let mut clusters: BTreeMap<usize, Vec<&Record>> = BTreeMap::new();
     for i in 0..hashed.len() {
         if linked[i] {
@@ -226,37 +251,22 @@ fn pixel_findings(records: &[Record], threshold: u32) -> Vec<Finding> {
             clusters.entry(root).or_default().push(hashed[i].0);
         }
     }
-    clusters
-        .into_values()
-        .map(|rs| {
-            let splits = sorted_unique(rs.iter().map(|r| &r.split));
-            let cross = splits.len() >= 2;
-            Finding {
-                rule: Rule::PixelNearDuplicate,
-                severity: if cross {
-                    Severity::Error
-                } else {
-                    Severity::Info
-                },
-                message: if cross {
-                    format!(
-                        "{} images with near-identical pixels across splits: {}",
-                        rs.len(),
-                        splits.join(", ")
-                    )
-                } else {
-                    format!(
-                        "{} images with near-identical pixels within split {}",
-                        rs.len(),
-                        splits[0]
-                    )
-                },
-                files: sorted_unique(rs.iter().map(|r| &r.rel)),
-                splits,
-                key: None,
-            }
-        })
-        .collect()
+    out.extend(clusters.into_values().map(|rs| {
+        let splits = sorted_unique(rs.iter().map(|r| &r.split));
+        Finding {
+            rule: Rule::PixelNearDuplicate,
+            severity: Severity::Info,
+            message: format!(
+                "{} images with near-identical pixels within split {}",
+                rs.len(),
+                splits[0]
+            ),
+            files: sorted_unique(rs.iter().map(|r| &r.rel)),
+            splits,
+            key: None,
+        }
+    }));
+    out
 }
 
 /// Runs every rule and returns findings in deterministic order.
@@ -742,6 +752,35 @@ mod tests {
             })
             .collect();
         assert!(of(&audit(&recs, &cfg()), Rule::PixelNearDuplicate).is_empty());
+    }
+
+    #[test]
+    fn cross_split_matches_are_pairs_not_chains() {
+        let mk = |rel: &str, split: &str, hash: u64| Record {
+            rel: rel.into(),
+            split: split.into(),
+            status: Status::Parsed {
+                meta: Meta {
+                    patient_id: Some(rel.into()),
+                    ..meta()
+                },
+                pixel: PixelOutcome::Hashed(PixelSig {
+                    hash,
+                    thumb: vec![100; 256],
+                }),
+            },
+        };
+        // a~b and b~c are within the threshold, a~c is not (distance 6 > 4).
+        let recs = [
+            mk("a.dcm", "train", 0),
+            mk("b.dcm", "val", 0b0011),
+            mk("c.dcm", "test", 0b111111),
+        ];
+        let f = audit(&recs, &cfg());
+        let p = of(&f, Rule::PixelNearDuplicate);
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().all(|x| x.files.len() == 2));
+        assert!(p.iter().all(|x| x.severity == Severity::Error));
     }
 
     #[test]

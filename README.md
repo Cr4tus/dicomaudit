@@ -33,7 +33,7 @@ The expected layout is `ROOT/<split>/**/*.dcm`. The split is the first directory
 | `--splits a,b` | Only audit these split directories. Each must exist. Cannot be combined with `--split-map`. |
 | `--split-map FILE` | JSON object `{"relative/path.dcm": "train", ...}`. Paths are relative to `ROOT`. Use it when the dataset is not laid out by folder. Every listed file must exist; entries are used whatever their extension. |
 | `--format` | `text` (default) or `json`. See [docs/output-schema.md](docs/output-schema.md). |
-| `--hash-threshold N` | Maximum Hamming distance between 64-bit perceptual hashes, 0 to 32. Default 8. |
+| `--hash-threshold N` | Maximum Hamming distance between 64-bit perceptual hashes, 0 to 32. Default 4. |
 | `--no-pixels` | Skip pixel decoding and the near-duplicate check. Header checks only; much faster. |
 | `--fail-on` | Lowest severity that makes the exit code 1: `error` (default), `warning` or `never`. |
 | `--show-ids` | Print raw `PatientID` values instead of hash prefixes. |
@@ -110,9 +110,9 @@ Only files with the extension `.dcm` (any case) are read in folder mode. DICOM f
 3. A 64-bit difference hash (dHash, 9x8 box-filtered grid) and a 16x16 thumbnail are stored per image.
 4. Candidate pairs are found with a multi-index Hamming search (the 64 bits are split into `threshold + 1` chunks and only hashes sharing a chunk are compared), not an all-pairs scan. A quadratic version exists only as a test oracle.
 5. A candidate is reported only if its thumbnails differ by at most 0.05 on average (0..1 scale).
-6. Reported pairs are grouped into clusters, one finding per cluster. A cluster that spans two splits is an error.
+6. Each confirmed pair that spans two splits is reported as its own error finding, so unrelated images are never chained into one large group. Matches inside a single split are grouped into clusters and reported as info.
 
-Default threshold of 8 (out of 64 bits): on 800 synthetic copies (resized to 40 to 160 pixels, with up to 3 blur passes), the largest hash distance was 8 and the 95th percentile was 3. The confirmation limit of 0.05 sits between the largest copy difference (0.043) and the smallest difference among unrelated pairs with a matching hash (0.050). These numbers come from synthetic images only. A test on real CT scans (below) showed that the default threshold produces many false pixel matches on real data.
+Distances (out of 64 bits) measured on synthetic data, which led to an earlier default of 8: on 800 synthetic copies (resized to 40 to 160 pixels, with up to 3 blur passes), the largest hash distance was 8 and the 95th percentile was 3. The confirmation limit of 0.05 sits between the largest copy difference (0.043) and the smallest difference among unrelated pairs with a matching hash (0.050). These numbers come from synthetic images only. A test on real CT scans (below) showed that 8 produces many false matches on real data, so the default is now 4.
 
 Decoding relies on `dicom-pixeldata` with its default decoders. Tests cover uncompressed Implicit VR Little Endian, Explicit VR Little Endian and Explicit VR Big Endian files. Compressed transfer syntaxes are not covered by tests in this repository.
 
@@ -130,7 +130,7 @@ File paths and DICOM UIDs are printed as they are. Absolute paths are not includ
 - A file with an `IssuerOfPatientID` and a file of the same patient without one get different keys.
 - Perceptual matching can produce false positives (visually similar but distinct images) and false negatives (heavily cropped or rotated copies).
 - Observed on synthetic data: 20,000 generated images made of random smooth blobs, all with different patients, produced 30 spurious pixel clusters (20 across splits, 10 within a split).
-- Observed on real CT data: 280 slices from 14 patients of the LIDC-IDRI collection (The Cancer Imaging Archive, CC BY 3.0; 20 central slices per patient, split by patient into 8 train, 3 val and 3 test patients, so no real leakage). The header checks reported nothing, as they should. The pixel check at the default threshold of 8 reported 5 cross-split clusters containing 175 of the 280 files, all false positives: clusters grow by chaining, and similar-looking slices of different patients link them. At `--hash-threshold 4` it reported 2 clusters with 25 files. Until this is improved, treat `pixel-near-duplicate` findings on CT data as leads to inspect, not proof, and consider `--hash-threshold 4`.
+- Observed on real CT data: 280 slices from 14 patients of the LIDC-IDRI collection (The Cancer Imaging Archive, CC BY 3.0; 20 central slices per patient, split by patient into 8 train, 3 val and 3 test patients, so no real leakage). The header checks reported nothing, as they should. The pixel check at the default threshold of 8 reported 5 cross-split clusters containing 175 of the 280 files, all false positives: clusters grow by chaining, and similar-looking slices of different patients link them. At `--hash-threshold 4` it reported 2 clusters with 25 files. That run used the old transitive clustering. Since then cross-split matches are reported as direct pairs and the default is 4; this has not been re-measured on the real data. Treat `pixel-near-duplicate` findings on CT data as leads to inspect, not proof.
 - On the same real data, copies planted with new IDs (10 each) were found at thresholds 4 to 16 for exact copies, resized and blurred copies, noise and brightness changes. Copies cropped to 90% and copies rotated by 90 degrees were not found (0 of 10 each; at thresholds 8 to 16 one rotated copy was found).
 - Header checks on real data: two patients whose slices were split across train and val were reported as `patient-overlap`, `study-overlap`, `series-overlap` and `frame-of-reference-overlap`, and nothing else was reported with `--no-pixels`.
 - Files are read-only: the tool never modifies, moves or deletes anything in the dataset.
