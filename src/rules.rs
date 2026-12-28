@@ -11,7 +11,7 @@ use crate::pixel::{Orientation, PixelSig, confirm, confirm_oriented};
 use crate::sha256::sha256_hex;
 
 /// Default maximum dHash Hamming distance (out of 64 bits) for near-duplicates.
-pub const DEFAULT_HASH_THRESHOLD: u32 = 4;
+pub const DEFAULT_HASH_THRESHOLD: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -1125,7 +1125,11 @@ mod tests {
             mk("b.dcm", "val", 0b0011),
             mk("c.dcm", "test", 0b111111),
         ];
-        let f = audit(&recs, &cfg());
+        let c = RuleConfig {
+            hash_threshold: 4,
+            ..cfg()
+        };
+        let f = audit(&recs, &c);
         let p = of(&f, Rule::PixelNearDuplicate);
         assert_eq!(p.len(), 2);
         assert!(p.iter().all(|x| x.files.len() == 2));
