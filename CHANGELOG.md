@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New `--orientation-tolerant` option: also finds pixel copies that are rotated by 90, 180 or 270 degrees or mirrored. Off by default. The JSON `settings` object gains `orientation_tolerant`.
 - `pixel-near-duplicate`: cross-split matches are now reported as direct pairs instead of transitive clusters. Matches within one split are still clustered (info).
 - Default `--hash-threshold` lowered from 8 to 4, after false positives on real CT data.
 - MIT license added.
