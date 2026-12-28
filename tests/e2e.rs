@@ -373,6 +373,10 @@ fn validate_schema(v: &Value) {
         "sop-instance-duplicate",
         "undecodable-pixels",
         "pixel-near-duplicate",
+        "burned-in-annotation",
+        "mixed-modality",
+        "inconsistent-series-geometry",
+        "duplicate-instance-number",
     ];
     let list = v["findings"].as_array().unwrap();
     assert_eq!(list.len() as u64, sum["findings_total"].as_u64().unwrap());
@@ -779,4 +783,62 @@ impl WithImage for Spec {
         s.image = Some(image);
         s
     }
+}
+
+#[test]
+fn metadata_hygiene_rules() {
+    let ds = Ds::new();
+    let in_series = |n: u32, series: &str| lone(n, 100 + n).series(series);
+    // Burned-in annotation.
+    ds.add("train/burn.dcm", &lone(1, 31).burned_in("YES"))
+        .add("train/nob.dcm", &lone(2, 32).burned_in("NO"))
+        // Mixed modality within one series.
+        .add("train/m1.dcm", &in_series(3, "7.1").modality("CT"))
+        .add("train/m2.dcm", &in_series(4, "7.1").modality("MR"))
+        // Geometry: one file with a different size and spacing.
+        .add(
+            "train/g1.dcm",
+            &in_series(5, "7.2")
+                .rows_cols(64, 64)
+                .pixel_spacing("0.5\\0.5"),
+        )
+        .add(
+            "train/g2.dcm",
+            &in_series(6, "7.2")
+                .rows_cols(64, 64)
+                .pixel_spacing("0.5\\0.5"),
+        )
+        .add(
+            "train/g3.dcm",
+            &in_series(7, "7.2")
+                .rows_cols(32, 64)
+                .pixel_spacing("0.7\\0.7"),
+        )
+        // Duplicate InstanceNumber.
+        .add("train/i1.dcm", &in_series(8, "7.3").instance_number(1))
+        .add("train/i2.dcm", &in_series(9, "7.3").instance_number(1))
+        .add("train/i3.dcm", &in_series(10, "7.3").instance_number(2));
+    let (code, v) = run_json(ds.root(), &["--no-pixels", "--fail-on", "never"]);
+    assert_eq!(code, 0);
+    let got: Vec<_> = findings(&v)
+        .into_iter()
+        .filter(|(r, _, _)| r != "insufficient-splits" && r != "missing-patient-id")
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            f("burned-in-annotation", "warning", &["train/burn.dcm"]),
+            f(
+                "mixed-modality",
+                "warning",
+                &["train/m1.dcm", "train/m2.dcm"]
+            ),
+            f("inconsistent-series-geometry", "warning", &["train/g3.dcm"]),
+            f(
+                "duplicate-instance-number",
+                "info",
+                &["train/i1.dcm", "train/i2.dcm"]
+            ),
+        ]
+    );
 }

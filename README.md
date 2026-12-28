@@ -95,6 +95,10 @@ Every finding has a stable rule id, a severity, a message and the files involved
 | `frame-of-reference-overlap` | error | The same `FrameOfReferenceUID` in two or more splits. |
 | `sop-instance-duplicate` | error / warning | The same `SOPInstanceUID` in more than one file: error across splits, warning within one split. |
 | `pixel-near-duplicate` | error / info | Images whose perceptual hashes are within `--hash-threshold` and that pass a pixel-level confirmation: error across splits, info within one split. |
+| `burned-in-annotation` | warning | `BurnedInAnnotation` (0028,0301) is `YES`: the pixels may contain text with patient data. One finding lists all such files. |
+| `mixed-modality` | warning | One `SeriesInstanceUID` whose files carry more than one `Modality`. Files without `Modality` are ignored. |
+| `inconsistent-series-geometry` | warning | Within one series, files differ from the most common value in `Rows`/`Columns`, `PixelSpacing` or `ImageOrientationPatient` (tolerance 0.001 per component). Only the outlier files are listed. Multi-frame files keep spacing and orientation in functional groups, which are not read, so those attributes are skipped when absent from the main dataset. |
+| `duplicate-instance-number` | info | Two files with different SOP Instance UIDs share an `InstanceNumber` within one series. |
 | `undecodable-pixels` | warning | Pixel data could not be decoded or hashed, with the reason. This includes files with no Pixel Data and images with no contrast. |
 | `unreadable-file` | warning | The file is not valid DICOM or is truncated, with the parse error. |
 | `insufficient-splits` | warning | Fewer than two splits were found (or no files at all), so a leakage audit cannot say anything. |

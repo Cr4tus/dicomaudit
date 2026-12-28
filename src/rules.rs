@@ -44,10 +44,14 @@ pub enum Rule {
     SopInstanceDuplicate,
     UndecodablePixels,
     PixelNearDuplicate,
+    BurnedInAnnotation,
+    MixedModality,
+    InconsistentSeriesGeometry,
+    DuplicateInstanceNumber,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 10] = [
+    pub const ALL: [Rule; 14] = [
         Rule::InsufficientSplits,
         Rule::UnreadableFile,
         Rule::MissingPatientId,
@@ -58,6 +62,10 @@ impl Rule {
         Rule::SopInstanceDuplicate,
         Rule::UndecodablePixels,
         Rule::PixelNearDuplicate,
+        Rule::BurnedInAnnotation,
+        Rule::MixedModality,
+        Rule::InconsistentSeriesGeometry,
+        Rule::DuplicateInstanceNumber,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -72,6 +80,10 @@ impl Rule {
             Rule::SopInstanceDuplicate => "sop-instance-duplicate",
             Rule::UndecodablePixels => "undecodable-pixels",
             Rule::PixelNearDuplicate => "pixel-near-duplicate",
+            Rule::BurnedInAnnotation => "burned-in-annotation",
+            Rule::MixedModality => "mixed-modality",
+            Rule::InconsistentSeriesGeometry => "inconsistent-series-geometry",
+            Rule::DuplicateInstanceNumber => "duplicate-instance-number",
         }
     }
 }
@@ -269,6 +281,190 @@ fn pixel_findings(records: &[Record], threshold: u32) -> Vec<Finding> {
     out
 }
 
+/// Largest allowed difference per component of PixelSpacing (mm) and of the
+/// direction cosines in ImageOrientationPatient.
+const GEOMETRY_TOLERANCE: f64 = 1e-3;
+
+fn parse_numbers(s: &str) -> Option<Vec<f64>> {
+    s.split('\\')
+        .map(|v| v.trim().parse::<f64>().ok().filter(|x| x.is_finite()))
+        .collect()
+}
+
+fn close(a: &str, b: &str) -> bool {
+    match (parse_numbers(a), parse_numbers(b)) {
+        (Some(x), Some(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(&y)
+                    .all(|(p, q)| (p - q).abs() <= GEOMETRY_TOLERANCE)
+        }
+        _ => a == b,
+    }
+}
+
+/// Files of each series (by SeriesInstanceUID, across splits), in record order.
+fn by_series(records: &[Record]) -> BTreeMap<&str, Vec<(&Record, &Meta)>> {
+    let mut groups: BTreeMap<&str, Vec<(&Record, &Meta)>> = BTreeMap::new();
+    for r in records {
+        if let Some(m) = parsed(r)
+            && let Some(uid) = m.series_uid.as_deref()
+        {
+            groups.entry(uid).or_default().push((r, m));
+        }
+    }
+    groups
+}
+
+fn finding_for(rule: Rule, severity: Severity, message: String, rs: &[&Record]) -> Finding {
+    Finding {
+        rule,
+        severity,
+        message,
+        files: sorted_unique(rs.iter().map(|r| &r.rel)),
+        splits: sorted_unique(rs.iter().map(|r| &r.split)),
+        key: None,
+    }
+}
+
+/// Files that differ from the most common value of one attribute. Files
+/// without the attribute are ignored; ties go to the smaller value.
+fn outliers<'a, T: Ord + Clone>(
+    files: &[(&'a Record, &Meta)],
+    get: impl Fn(&Meta) -> Option<T>,
+    same: impl Fn(&T, &T) -> bool,
+) -> Vec<&'a Record> {
+    let vals: Vec<(&Record, T)> = files
+        .iter()
+        .filter_map(|(r, m)| Some((*r, get(m)?)))
+        .collect();
+    let mut counts: BTreeMap<&T, usize> = BTreeMap::new();
+    for (_, v) in &vals {
+        *counts.entry(v).or_default() += 1;
+    }
+    let Some(modal) = counts
+        .iter()
+        .max_by_key(|(v, n)| (**n, std::cmp::Reverse(*v)))
+        .map(|(v, _)| (*v).clone())
+    else {
+        return Vec::new();
+    };
+    vals.into_iter()
+        .filter(|(_, v)| !same(v, &modal))
+        .map(|(r, _)| r)
+        .collect()
+}
+
+fn hygiene_findings(records: &[Record]) -> Vec<Finding> {
+    let mut out = Vec::new();
+
+    let burned: Vec<&Record> = records
+        .iter()
+        .filter(|r| {
+            parsed(r)
+                .and_then(|m| m.burned_in.as_deref())
+                .is_some_and(|v| v.eq_ignore_ascii_case("YES"))
+        })
+        .collect();
+    if !burned.is_empty() {
+        out.push(finding_for(
+            Rule::BurnedInAnnotation,
+            Severity::Warning,
+            format!(
+                "{} file(s) declare BurnedInAnnotation=YES; pixels may contain patient data",
+                burned.len()
+            ),
+            &burned,
+        ));
+    }
+
+    for (uid, files) in by_series(records) {
+        let rs: Vec<&Record> = files.iter().map(|(r, _)| *r).collect();
+
+        let modalities: BTreeSet<&str> = files
+            .iter()
+            .filter_map(|(_, m)| m.modality.as_deref())
+            .collect();
+        if modalities.len() > 1 {
+            let mut f = finding_for(
+                Rule::MixedModality,
+                Severity::Warning,
+                format!(
+                    "series contains {} modalities: {}",
+                    modalities.len(),
+                    modalities.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+                &rs,
+            );
+            f.key = Some(uid.to_string());
+            out.push(f);
+        }
+
+        let size = outliers(&files, |m| Some((m.rows?, m.columns?)), |a, b| a == b);
+        let spacing = outliers(&files, |m| m.pixel_spacing.clone(), |a, b| close(a, b));
+        let orient = outliers(&files, |m| m.orientation.clone(), |a, b| close(a, b));
+        let mut differing = Vec::new();
+        let mut odd: Vec<&Record> = Vec::new();
+        for (name, set) in [
+            ("Rows/Columns", size),
+            ("PixelSpacing", spacing),
+            ("ImageOrientationPatient", orient),
+        ] {
+            if !set.is_empty() {
+                differing.push(name);
+                odd.extend(set);
+            }
+        }
+        if !differing.is_empty() {
+            odd.sort_by(|a, b| a.rel.cmp(&b.rel));
+            odd.dedup_by(|a, b| a.rel == b.rel);
+            let mut f = finding_for(
+                Rule::InconsistentSeriesGeometry,
+                Severity::Warning,
+                format!(
+                    "{} of {} files differ from the series majority in: {}",
+                    odd.len(),
+                    files.len(),
+                    differing.join(", ")
+                ),
+                &odd,
+            );
+            f.key = Some(uid.to_string());
+            out.push(f);
+        }
+
+        // Several files may share an InstanceNumber only if they are the same
+        // instance (reported by sop-instance-duplicate), so count distinct SOPs.
+        let mut by_number: BTreeMap<i64, Vec<(&Record, &Meta)>> = BTreeMap::new();
+        for (r, m) in &files {
+            if let Some(n) = m.instance_number {
+                by_number.entry(n).or_default().push((*r, *m));
+            }
+        }
+        for (n, group) in by_number {
+            let distinct: BTreeSet<&str> = group
+                .iter()
+                .map(|(r, m)| m.sop_instance_uid.as_deref().unwrap_or(&r.rel))
+                .collect();
+            if distinct.len() >= 2 {
+                let gr: Vec<&Record> = group.iter().map(|(r, _)| *r).collect();
+                let mut f = finding_for(
+                    Rule::DuplicateInstanceNumber,
+                    Severity::Info,
+                    format!(
+                        "InstanceNumber {n} is used by {} files in one series",
+                        gr.len()
+                    ),
+                    &gr,
+                );
+                f.key = Some(uid.to_string());
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
 /// Runs every rule and returns findings in deterministic order.
 pub fn audit(records: &[Record], cfg: &RuleConfig) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -400,6 +596,7 @@ pub fn audit(records: &[Record], cfg: &RuleConfig) -> Vec<Finding> {
     }
 
     out.extend(pixel_findings(records, cfg.hash_threshold));
+    out.extend(hygiene_findings(records));
 
     out.sort_by(|a, b| {
         (a.rule, &a.files, &a.key, &a.message).cmp(&(b.rule, &b.files, &b.key, &b.message))
@@ -844,5 +1041,121 @@ mod tests {
         let mut sorted = rules.clone();
         sorted.sort();
         assert_eq!(rules, sorted);
+    }
+
+    fn series_rec(rel: &str, series: &str, edit: impl FnOnce(&mut Meta)) -> Record {
+        let mut m = Meta {
+            series_uid: Some(series.into()),
+            sop_instance_uid: Some(format!("sop-{rel}")),
+            ..meta()
+        };
+        edit(&mut m);
+        rec(rel, "train", m)
+    }
+
+    fn rule_findings(recs: &[Record], rule: Rule) -> Vec<Finding> {
+        audit(recs, &cfg())
+            .into_iter()
+            .filter(|f| f.rule == rule)
+            .collect()
+    }
+
+    #[test]
+    fn burned_in_annotation() {
+        let yes =
+            |rel: &str, v: Option<&str>| series_rec(rel, "s", |m| m.burned_in = v.map(Into::into));
+        let recs = [yes("a", Some("YES")), yes("b", Some("NO")), yes("c", None)];
+        let f = rule_findings(&recs, Rule::BurnedInAnnotation);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].files, ["a"]);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert!(rule_findings(&recs[1..], Rule::BurnedInAnnotation).is_empty());
+    }
+
+    #[test]
+    fn mixed_modality() {
+        let mk = |rel: &str, series: &str, md: Option<&str>| {
+            series_rec(rel, series, |m| m.modality = md.map(Into::into))
+        };
+        let mixed = [mk("a", "s", Some("CT")), mk("b", "s", Some("MR"))];
+        let f = rule_findings(&mixed, Rule::MixedModality);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].key.as_deref(), Some("s"));
+        // Same modality, other series, and a missing modality are all quiet.
+        let quiet = [
+            mk("a", "s", Some("CT")),
+            mk("b", "s", Some("CT")),
+            mk("c", "s", None),
+            mk("d", "t", Some("MR")),
+        ];
+        assert!(rule_findings(&quiet, Rule::MixedModality).is_empty());
+    }
+
+    #[test]
+    fn inconsistent_series_geometry() {
+        let mk = |rel: &str, rows: Option<u32>, sp: Option<&str>, or: Option<&str>| {
+            series_rec(rel, "s", |m| {
+                m.rows = rows;
+                m.columns = rows;
+                m.pixel_spacing = sp.map(Into::into);
+                m.orientation = or.map(Into::into);
+            })
+        };
+        let o = "1\\0\\0\\0\\1\\0";
+        let base = |rel| mk(rel, Some(64), Some("0.5\\0.5"), Some(o));
+        let clean = [base("a"), base("b"), base("c")];
+        assert!(rule_findings(&clean, Rule::InconsistentSeriesGeometry).is_empty());
+        // Differences within tolerance are ignored.
+        let jitter = [
+            base("a"),
+            mk(
+                "b",
+                Some(64),
+                Some("0.5004\\0.5"),
+                Some("1.0000001\\0\\0\\0\\1\\0"),
+            ),
+        ];
+        assert!(rule_findings(&jitter, Rule::InconsistentSeriesGeometry).is_empty());
+        // Outliers are reported against the majority.
+        let bad = [
+            base("a"),
+            base("b"),
+            mk("c", Some(32), Some("0.5\\0.5"), Some(o)),
+            mk("d", Some(64), Some("0.8\\0.8"), Some(o)),
+            mk("e", Some(64), Some("0.5\\0.5"), Some("0\\1\\0\\1\\0\\0")),
+        ];
+        let f = rule_findings(&bad, Rule::InconsistentSeriesGeometry);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].files, ["c", "d", "e"]);
+        assert!(
+            f[0].message
+                .contains("Rows/Columns, PixelSpacing, ImageOrientationPatient")
+        );
+        // Missing tags (multi-frame files) are skipped, not flagged.
+        let missing = [base("a"), mk("b", None, None, None)];
+        assert!(rule_findings(&missing, Rule::InconsistentSeriesGeometry).is_empty());
+    }
+
+    #[test]
+    fn duplicate_instance_number() {
+        let mk = |rel: &str, series: &str, n: Option<i64>, sop: &str| {
+            series_rec(rel, series, |m| {
+                m.instance_number = n;
+                m.sop_instance_uid = Some(sop.into());
+            })
+        };
+        let dup = [mk("a", "s", Some(1), "1"), mk("b", "s", Some(1), "2")];
+        let f = rule_findings(&dup, Rule::DuplicateInstanceNumber);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].severity, Severity::Info);
+        // Same number in different series, same SOP twice, or no number: quiet.
+        let quiet = [
+            mk("a", "s", Some(1), "1"),
+            mk("b", "t", Some(1), "2"),
+            mk("c", "s", Some(1), "1"),
+            mk("d", "s", None, "3"),
+            mk("e", "s", None, "4"),
+        ];
+        assert!(rule_findings(&quiet, Rule::DuplicateInstanceNumber).is_empty());
     }
 }

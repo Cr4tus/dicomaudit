@@ -46,7 +46,9 @@ The output contains no timing and no absolute paths. For the same dataset and op
 | `splits` | array of strings | Splits involved, sorted. |
 | `key` | string or `null` | The linking value: for `patient-overlap` a hash prefix (or the normalised identifier with `--show-ids`); for the UID overlap rules and `sop-instance-duplicate` the UID; otherwise `null`. |
 
-Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-patient-id`, `patient-overlap`, `study-overlap`, `series-overlap`, `frame-of-reference-overlap`, `sop-instance-duplicate`, `undecodable-pixels`, `pixel-near-duplicate`.
+Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-patient-id`, `patient-overlap`, `study-overlap`, `series-overlap`, `frame-of-reference-overlap`, `sop-instance-duplicate`, `undecodable-pixels`, `pixel-near-duplicate`, `burned-in-annotation`, `mixed-modality`, `inconsistent-series-geometry`, `duplicate-instance-number`.
+
+The four metadata hygiene rules (the last four) only read header values. For `mixed-modality`, `inconsistent-series-geometry` and `duplicate-instance-number`, `key` is the `SeriesInstanceUID`; `burned-in-annotation` has a `null` key and lists every affected file in one finding. `inconsistent-series-geometry` lists only the files that differ from the most common value in the series and does not read per-frame geometry stored in functional groups of multi-frame files.
 
 ## Example
 
