@@ -126,6 +126,14 @@ pub struct Spec {
     pub station: Option<String>,
     pub image: Option<Image>,
     pub transfer_syntax: &'static str,
+    pub modality: Option<String>,
+    pub burned_in: Option<String>,
+    pub instance_number: Option<i32>,
+    /// Overrides Rows and Columns (written even without pixel data).
+    pub rows_cols: Option<(u16, u16)>,
+    /// Written as a DS string, e.g. `0.5\0.5`.
+    pub pixel_spacing: Option<String>,
+    pub orientation: Option<String>,
 }
 
 impl Spec {
@@ -144,6 +152,12 @@ impl Spec {
             station: None,
             image,
             transfer_syntax: uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            modality: None,
+            burned_in: None,
+            instance_number: None,
+            rows_cols: None,
+            pixel_spacing: None,
+            orientation: None,
         }
     }
     pub fn patient(mut self, id: &str) -> Self {
@@ -185,6 +199,30 @@ impl Spec {
     }
     pub fn transfer_syntax(mut self, ts: &'static str) -> Self {
         self.transfer_syntax = ts;
+        self
+    }
+    pub fn modality(mut self, v: &str) -> Self {
+        self.modality = Some(v.to_string());
+        self
+    }
+    pub fn burned_in(mut self, v: &str) -> Self {
+        self.burned_in = Some(v.to_string());
+        self
+    }
+    pub fn instance_number(mut self, n: i32) -> Self {
+        self.instance_number = Some(n);
+        self
+    }
+    pub fn rows_cols(mut self, rows: u16, cols: u16) -> Self {
+        self.rows_cols = Some((rows, cols));
+        self
+    }
+    pub fn pixel_spacing(mut self, v: &str) -> Self {
+        self.pixel_spacing = Some(v.to_string());
+        self
+    }
+    pub fn orientation(mut self, v: &str) -> Self {
+        self.orientation = Some(v.to_string());
         self
     }
 }
@@ -233,6 +271,33 @@ pub fn build_object(spec: &Spec) -> InMemDicomObject {
             els.push(text(tag, vr, v));
         }
     }
+    if let Some(v) = &spec.modality {
+        els.push(text(tags::MODALITY, VR::CS, v));
+    }
+    if let Some(v) = &spec.burned_in {
+        els.push(text(tags::BURNED_IN_ANNOTATION, VR::CS, v));
+    }
+    if let Some(n) = spec.instance_number {
+        els.push(text(tags::INSTANCE_NUMBER, VR::IS, &n.to_string()));
+    }
+    if let Some(v) = &spec.pixel_spacing {
+        els.push(text(tags::PIXEL_SPACING, VR::DS, v));
+    }
+    if let Some(v) = &spec.orientation {
+        els.push(text(tags::IMAGE_ORIENTATION_PATIENT, VR::DS, v));
+    }
+    if let Some((r, c)) = spec.rows_cols {
+        els.push(DataElement::new(
+            tags::ROWS,
+            VR::US,
+            PrimitiveValue::from(r),
+        ));
+        els.push(DataElement::new(
+            tags::COLUMNS,
+            VR::US,
+            PrimitiveValue::from(c),
+        ));
+    }
     if let Some(img) = &spec.image {
         els.push(text(
             tags::PHOTOMETRIC_INTERPRETATION,
@@ -251,16 +316,18 @@ pub fn build_object(spec: &Spec) -> InMemDicomObject {
                 &img.frames.to_string(),
             ));
         }
-        els.push(DataElement::new(
-            tags::ROWS,
-            VR::US,
-            PrimitiveValue::from(img.h as u16),
-        ));
-        els.push(DataElement::new(
-            tags::COLUMNS,
-            VR::US,
-            PrimitiveValue::from(img.w as u16),
-        ));
+        if spec.rows_cols.is_none() {
+            els.push(DataElement::new(
+                tags::ROWS,
+                VR::US,
+                PrimitiveValue::from(img.h as u16),
+            ));
+            els.push(DataElement::new(
+                tags::COLUMNS,
+                VR::US,
+                PrimitiveValue::from(img.w as u16),
+            ));
+        }
         els.push(DataElement::new(
             tags::BITS_ALLOCATED,
             VR::US,

@@ -29,6 +29,17 @@ pub struct Meta {
     pub institution: Option<String>,
     pub station: Option<String>,
     pub frames: u32,
+    pub modality: Option<String>,
+    /// BurnedInAnnotation (0028,0301), trimmed, as stored.
+    pub burned_in: Option<String>,
+    pub instance_number: Option<i64>,
+    pub rows: Option<u32>,
+    pub columns: Option<u32>,
+    /// PixelSpacing (0028,0030) as text, values joined by `\`. Absent from the
+    /// main dataset of multi-frame files, which keep it in functional groups.
+    pub pixel_spacing: Option<String>,
+    /// ImageOrientationPatient (0020,0037), same format and caveat.
+    pub orientation: Option<String>,
 }
 
 /// What happened when pixel data was processed.
@@ -74,6 +85,10 @@ fn get_u32(obj: &DefaultDicomObject, tag: Tag) -> Option<u32> {
     obj.get(tag)?.to_int::<u32>().ok()
 }
 
+fn get_i64(obj: &DefaultDicomObject, tag: Tag) -> Option<i64> {
+    obj.get(tag)?.to_int::<i64>().ok()
+}
+
 fn read_meta(obj: &DefaultDicomObject) -> Meta {
     Meta {
         patient_id: get_str(obj, tags::PATIENT_ID),
@@ -87,6 +102,13 @@ fn read_meta(obj: &DefaultDicomObject) -> Meta {
         institution: get_str(obj, tags::INSTITUTION_NAME),
         station: get_str(obj, tags::STATION_NAME),
         frames: get_u32(obj, tags::NUMBER_OF_FRAMES).unwrap_or(1).max(1),
+        modality: get_str(obj, tags::MODALITY),
+        burned_in: get_str(obj, tags::BURNED_IN_ANNOTATION),
+        instance_number: get_i64(obj, tags::INSTANCE_NUMBER),
+        rows: get_u32(obj, tags::ROWS),
+        columns: get_u32(obj, tags::COLUMNS),
+        pixel_spacing: get_str(obj, tags::PIXEL_SPACING),
+        orientation: get_str(obj, tags::IMAGE_ORIENTATION_PATIENT),
     }
 }
 
@@ -220,6 +242,27 @@ mod tests {
     }
 
     #[test]
+    fn reads_hygiene_fields() {
+        let d = tempfile::tempdir().unwrap();
+        let spec = Spec::new(1, None)
+            .modality("CT")
+            .burned_in("YES")
+            .instance_number(7)
+            .rows_cols(8, 9)
+            .pixel_spacing("0.5\\0.25")
+            .orientation("1\\0\\0\\0\\1\\0");
+        write_dicom(&d.path().join("a.dcm"), &spec);
+        let r = read(d.path(), "a.dcm", false);
+        let (m, _) = parsed(&r);
+        assert_eq!(m.modality.as_deref(), Some("CT"));
+        assert_eq!(m.burned_in.as_deref(), Some("YES"));
+        assert_eq!(m.instance_number, Some(7));
+        assert_eq!((m.rows, m.columns), (Some(8), Some(9)));
+        assert_eq!(m.pixel_spacing.as_deref(), Some("0.5\\0.25"));
+        assert_eq!(m.orientation.as_deref(), Some("1\\0\\0\\0\\1\\0"));
+    }
+
+    #[test]
     fn missing_tags_are_none() {
         let d = tempfile::tempdir().unwrap();
         write_dicom(&d.path().join("a.dcm"), &Spec::new(1, None));
@@ -227,6 +270,9 @@ mod tests {
         let (m, p) = parsed(&r);
         assert_eq!(m.patient_id, None);
         assert_eq!(m.study_uid, None);
+        assert_eq!(m.modality, None);
+        assert_eq!(m.instance_number, None);
+        assert_eq!(m.pixel_spacing, None);
         assert_eq!(*p, PixelOutcome::NotRequested);
     }
 

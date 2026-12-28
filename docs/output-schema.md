@@ -60,9 +60,11 @@ Three objects, in the order `scanner`, `site`, `station`:
 | `splits` | array of strings | Splits involved, sorted. |
 | `key` | string or `null` | The linking value: for `patient-overlap` a hash prefix (or the normalised identifier with `--show-ids`); for the UID overlap rules and `sop-instance-duplicate` the UID; otherwise `null`. |
 
-Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-patient-id`, `patient-overlap`, `study-overlap`, `series-overlap`, `frame-of-reference-overlap`, `sop-instance-duplicate`, `undecodable-pixels`, `pixel-near-duplicate`, `acquisition-confounder`.
+Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-patient-id`, `patient-overlap`, `study-overlap`, `series-overlap`, `frame-of-reference-overlap`, `sop-instance-duplicate`, `undecodable-pixels`, `pixel-near-duplicate`, `acquisition-confounder`, `burned-in-annotation`, `mixed-modality`, `inconsistent-series-geometry`, `duplicate-instance-number`.
 
 `acquisition-confounder` is always `info`. It is raised when an evaluated attribute has two or more distinct values and one of them occurs in a single split. `key` is the displayed value (a hash prefix for site and station) and `files` lists the files with it.
+
+The four metadata hygiene rules (the last four) only read header values. For `mixed-modality`, `inconsistent-series-geometry` and `duplicate-instance-number`, `key` is the `SeriesInstanceUID`; `burned-in-annotation` has a `null` key and lists every affected file in one finding. `inconsistent-series-geometry` lists only the files that differ from the most common value in the series and does not read per-frame geometry stored in functional groups of multi-frame files.
 
 ## Example
 

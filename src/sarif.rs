@@ -37,6 +37,19 @@ fn rule_meta(rule: Rule) -> (Severity, &'static str) {
             Severity::Info,
             "Scanner, site or station appears in only one split",
         ),
+        Rule::BurnedInAnnotation => (
+            Severity::Warning,
+            "Image is marked as having burned-in annotation",
+        ),
+        Rule::MixedModality => (Severity::Warning, "Series contains more than one modality"),
+        Rule::InconsistentSeriesGeometry => (
+            Severity::Warning,
+            "Series has inconsistent size, spacing or orientation",
+        ),
+        Rule::DuplicateInstanceNumber => (
+            Severity::Info,
+            "Same instance number used twice in one series",
+        ),
     }
 }
 

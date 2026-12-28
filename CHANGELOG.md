@@ -5,6 +5,7 @@
 - `--format sarif` writes SARIF 2.1.0 for code-scanning tools. Example workflow in `examples/github-actions.yml`.
 
 - New `acquisition-confounder` rule (info) and a per-split table of scanner, site and station counts in text and JSON (`summary.acquisition`). Institution and station names are hashed unless `--show-ids` is given.
+- Metadata hygiene rules, header-only: `burned-in-annotation` (warning), `mixed-modality` (warning), `inconsistent-series-geometry` (warning) and `duplicate-instance-number` (info).
 - `pixel-near-duplicate`: cross-split matches are now reported as direct pairs instead of transitive clusters. Matches within one split are still clustered (info).
 - Default `--hash-threshold` lowered from 8 to 4, after false positives on real CT data.
 - MIT license added.
