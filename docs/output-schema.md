@@ -81,3 +81,7 @@ Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-pa
   ]
 }
 ```
+
+## SARIF
+
+`--format sarif` is a separate format and does not use `schema_version`. It is a SARIF 2.1.0 log with one run. `tool.driver` has the name `dicomaudit`, the crate version and one `rules` entry per rule (`id`, `shortDescription`, `defaultConfiguration.level`). Each finding is a `result` with `ruleId`, `level` (`error`, `warning` or `note` for info), `message.text`, one `locations` entry per file (`artifactLocation.uri`, relative to the dataset root, forward slashes) and `properties` with `splits` and, when present, `key`. Results keep the order of the JSON `findings`. Output is byte-identical for equal inputs.

@@ -21,7 +21,7 @@ cargo install --path .
 ## Usage
 
 ```sh
-dicomaudit check <ROOT> [--splits train,val,test] [--split-map FILE] [--format text|json]
+dicomaudit check <ROOT> [--splits train,val,test] [--split-map FILE] [--format text|json|sarif]
                         [--hash-threshold N] [--no-pixels] [--fail-on error|warning|never]
                         [--show-ids]
 ```
@@ -32,7 +32,7 @@ The expected layout is `ROOT/<split>/**/*.dcm`. The split is the first directory
 |---|---|
 | `--splits a,b` | Only audit these split directories. Each must exist. Cannot be combined with `--split-map`. |
 | `--split-map FILE` | JSON object `{"relative/path.dcm": "train", ...}`. Paths are relative to `ROOT`. Use it when the dataset is not laid out by folder. Every listed file must exist; entries are used whatever their extension. |
-| `--format` | `text` (default) or `json`. See [docs/output-schema.md](docs/output-schema.md). |
+| `--format` | `text` (default), `json` or `sarif` (SARIF 2.1.0). See [docs/output-schema.md](docs/output-schema.md) and [SARIF output](#sarif-output). |
 | `--hash-threshold N` | Maximum Hamming distance between 64-bit perceptual hashes, 0 to 32. Default 4. |
 | `--no-pixels` | Skip pixel decoding and the near-duplicate check. Header checks only; much faster. |
 | `--fail-on` | Lowest severity that makes the exit code 1: `error` (default), `warning` or `never`. |
@@ -115,6 +115,10 @@ Only files with the extension `.dcm` (any case) are read in folder mode. DICOM f
 Distances (out of 64 bits) measured on synthetic data, which led to an earlier default of 8: on 800 synthetic copies (resized to 40 to 160 pixels, with up to 3 blur passes), the largest hash distance was 8 and the 95th percentile was 3. The confirmation limit of 0.05 sits between the largest copy difference (0.043) and the smallest difference among unrelated pairs with a matching hash (0.050). These numbers come from synthetic images only. A test on real CT scans (below) showed that 8 produces many false matches on real data, so the default is now 4.
 
 Decoding relies on `dicom-pixeldata` with its default decoders. Tests cover uncompressed Implicit VR Little Endian, Explicit VR Little Endian and Explicit VR Big Endian files. Compressed transfer syntaxes are not covered by tests in this repository.
+
+## SARIF output
+
+`--format sarif` writes a SARIF 2.1.0 log with one run, for code-scanning tools. Rule ids are the rule names above, severities map to `error`, `warning` and `note`, and each result lists the involved files (paths relative to `ROOT`, with forward slashes). The linking key is in `properties.key`, hashed unless `--show-ids` is given. The output has not been checked against the official SARIF JSON schema. A GitHub Actions example is in [examples/github-actions.yml](examples/github-actions.yml); it has not been run.
 
 ## PHI hygiene
 

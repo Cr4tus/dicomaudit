@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::index::MAX_THRESHOLD;
 use crate::report::{Settings, Summary, render_json, render_text};
 use crate::rules::{DEFAULT_HASH_THRESHOLD, Finding, RuleConfig, Severity, audit};
+use crate::sarif::render_sarif;
 use crate::scan::scan;
 
 #[derive(Debug, Parser)]
@@ -34,6 +35,7 @@ pub enum Command {
 pub enum Format {
     Text,
     Json,
+    Sarif,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -108,6 +110,7 @@ pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
     let findings = audit(&records, &cfg);
     let summary = Summary::new(&records, &findings);
     match args.format {
+        Format::Sarif => out.write_all(render_sarif(&findings)?.as_bytes())?,
         Format::Text => {
             out.write_all(render_text(&summary, &findings, start.elapsed()).as_bytes())?
         }

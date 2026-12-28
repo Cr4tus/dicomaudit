@@ -9,6 +9,7 @@ pub mod index;
 pub mod pixel;
 pub mod report;
 pub mod rules;
+pub mod sarif;
 pub mod scan;
 mod sha256;
 
