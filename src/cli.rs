@@ -75,6 +75,9 @@ pub struct CheckArgs {
     /// Skip the pixel near-duplicate check
     #[arg(long)]
     pub no_pixels: bool,
+    /// Also find copies rotated by 90, 180 or 270 degrees or mirrored (slower)
+    #[arg(long)]
+    pub orientation_tolerant: bool,
     /// Exit with 1 when a finding of at least this severity exists
     #[arg(long, value_enum, default_value = "error")]
     pub fail_on: FailOn,
@@ -100,10 +103,11 @@ pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
         Some(map) => discover_split_map(&args.root, map)?,
         None => discover_folders(&args.root, &args.splits)?,
     };
-    let records = scan(&files, !args.no_pixels);
+    let records = scan(&files, !args.no_pixels, args.orientation_tolerant);
     let cfg = RuleConfig {
         hash_threshold: args.hash_threshold,
         show_ids: args.show_ids,
+        orientation_tolerant: args.orientation_tolerant,
     };
     let findings = audit(&records, &cfg);
     let summary = Summary::new(&records, &findings);
@@ -117,6 +121,7 @@ pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
                 split_map: args.split_map.is_some(),
                 hash_threshold: args.hash_threshold,
                 pixels: !args.no_pixels,
+                orientation_tolerant: args.orientation_tolerant,
                 show_ids: args.show_ids,
                 fail_on: args.fail_on.as_str().to_string(),
             };
@@ -199,6 +204,7 @@ mod tests {
             "--hash-threshold",
             "5",
             "--no-pixels",
+            "--orientation-tolerant",
             "--fail-on",
             "warning",
             "--format",
@@ -209,6 +215,7 @@ mod tests {
         assert_eq!(c.splits, vec!["train", "val"]);
         assert_eq!(c.hash_threshold, 5);
         assert!(c.no_pixels);
+        assert!(c.orientation_tolerant);
         assert_eq!(c.fail_on, FailOn::Warning);
         assert_eq!(c.format, Format::Json);
     }

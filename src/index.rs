@@ -17,13 +17,7 @@ pub const MAX_THRESHOLD: u32 = 32;
 /// `threshold` bits, sorted. Thresholds above [`MAX_THRESHOLD`] are clamped.
 pub fn near_pairs(hashes: &[u64], threshold: u32) -> Vec<(usize, usize)> {
     let t = threshold.min(MAX_THRESHOLD);
-    let chunks = t + 1;
-    let mut buckets: HashMap<(u32, u64), Vec<usize>> = HashMap::new();
-    for (i, &h) in hashes.iter().enumerate() {
-        for c in 0..chunks {
-            buckets.entry((c, chunk(h, c, chunks))).or_default().push(i);
-        }
-    }
+    let buckets = build_buckets(hashes, t);
     let mut pairs = Vec::new();
     for members in buckets.values() {
         for (k, &i) in members.iter().enumerate() {
@@ -37,6 +31,49 @@ pub fn near_pairs(hashes: &[u64], threshold: u32) -> Vec<(usize, usize)> {
     pairs.sort_unstable();
     pairs.dedup();
     pairs
+}
+
+fn build_buckets(hashes: &[u64], t: u32) -> HashMap<(u32, u64), Vec<usize>> {
+    let chunks = t + 1;
+    let mut buckets: HashMap<(u32, u64), Vec<usize>> = HashMap::new();
+    for (i, &h) in hashes.iter().enumerate() {
+        for c in 0..chunks {
+            buckets.entry((c, chunk(h, c, chunks))).or_default().push(i);
+        }
+    }
+    buckets
+}
+
+/// Query-only variant search: `variants[i]` are extra hashes of item `i`
+/// (for example of its rotated copies). Returns `(i, j, k)` for every item
+/// `j != i` whose hash is within `threshold` of `variants[i][k]`, sorted. The
+/// index holds only `hashes`, so its size does not grow with the variants.
+pub fn near_variant_pairs(
+    hashes: &[u64],
+    variants: &[&[u64]],
+    threshold: u32,
+) -> Vec<(usize, usize, usize)> {
+    let t = threshold.min(MAX_THRESHOLD);
+    let chunks = t + 1;
+    let buckets = build_buckets(hashes, t);
+    let mut out = Vec::new();
+    for (i, vs) in variants.iter().enumerate() {
+        for (k, &q) in vs.iter().enumerate() {
+            for c in 0..chunks {
+                let Some(members) = buckets.get(&(c, chunk(q, c, chunks))) else {
+                    continue;
+                };
+                for &j in members {
+                    if j != i && hamming(q, hashes[j]) <= t {
+                        out.push((i, j, k));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Quadratic reference implementation, kept as a test oracle.
@@ -115,7 +152,42 @@ mod tests {
         assert_eq!(near_pairs(&[0, u64::MAX >> 32], 1000), vec![(0, 1)]);
     }
 
+    #[test]
+    fn variant_queries_find_other_items_only() {
+        let hashes = [0b1111u64, 0, u64::MAX];
+        // Item 1 queried with a variant equal to item 0's hash.
+        let v: [&[u64]; 3] = [&[], &[0b1111], &[]];
+        assert_eq!(near_variant_pairs(&hashes, &v, 0), vec![(1, 0, 0)]);
+        // A variant equal to the item's own hash is not a self match.
+        let own: [&[u64]; 3] = [&[0b1111], &[], &[]];
+        assert!(near_variant_pairs(&hashes, &own, 0).is_empty());
+    }
+
     proptest! {
+        #[test]
+        fn variant_search_matches_brute_force(
+            hashes in proptest::collection::vec(any::<u64>(), 0..30),
+            vs in proptest::collection::vec(proptest::collection::vec(any::<u64>(), 0..4), 0..30),
+            t in 0u32..=16,
+        ) {
+            let n = hashes.len().min(vs.len());
+            let hashes = &hashes[..n];
+            let refs: Vec<&[u64]> = vs[..n].iter().map(|v| v.as_slice()).collect();
+            let mut want = Vec::new();
+            for (i, v) in refs.iter().enumerate() {
+                for (k, &q) in v.iter().enumerate() {
+                    for (j, &h) in hashes.iter().enumerate() {
+                        if i != j && hamming(q, h) <= t {
+                            want.push((i, j, k));
+                        }
+                    }
+                }
+            }
+            want.sort_unstable();
+            want.dedup();
+            prop_assert_eq!(near_variant_pairs(hashes, &refs, t), want);
+        }
+
         #[test]
         fn matches_brute_force_on_random_data(
             hashes in proptest::collection::vec(any::<u64>(), 0..60),
