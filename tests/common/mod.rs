@@ -120,6 +120,10 @@ pub struct Spec {
     pub series: Option<String>,
     pub frame_of_ref: Option<String>,
     pub sop: String,
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    pub institution: Option<String>,
+    pub station: Option<String>,
     pub image: Option<Image>,
     pub transfer_syntax: &'static str,
 }
@@ -134,6 +138,10 @@ impl Spec {
             series: None,
             frame_of_ref: None,
             sop: format!("2.25.{n}"),
+            manufacturer: None,
+            model: None,
+            institution: None,
+            station: None,
             image,
             transfer_syntax: uids::EXPLICIT_VR_LITTLE_ENDIAN,
         }
@@ -160,6 +168,19 @@ impl Spec {
     }
     pub fn sop(mut self, uid: &str) -> Self {
         self.sop = uid.to_string();
+        self
+    }
+    pub fn scanner(mut self, manufacturer: &str, model: &str) -> Self {
+        self.manufacturer = Some(manufacturer.to_string());
+        self.model = Some(model.to_string());
+        self
+    }
+    pub fn institution(mut self, name: &str) -> Self {
+        self.institution = Some(name.to_string());
+        self
+    }
+    pub fn station(mut self, name: &str) -> Self {
+        self.station = Some(name.to_string());
         self
     }
     pub fn transfer_syntax(mut self, ts: &'static str) -> Self {
@@ -201,6 +222,16 @@ pub fn build_object(spec: &Spec) -> InMemDicomObject {
     }
     if let Some(v) = &spec.frame_of_ref {
         els.push(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, v));
+    }
+    for (tag, vr, v) in [
+        (tags::MANUFACTURER, VR::LO, &spec.manufacturer),
+        (tags::MANUFACTURER_MODEL_NAME, VR::LO, &spec.model),
+        (tags::INSTITUTION_NAME, VR::LO, &spec.institution),
+        (tags::STATION_NAME, VR::SH, &spec.station),
+    ] {
+        if let Some(v) = v {
+            els.push(text(tag, vr, v));
+        }
     }
     if let Some(img) = &spec.image {
         els.push(text(

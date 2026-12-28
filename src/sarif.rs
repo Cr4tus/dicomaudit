@@ -33,6 +33,10 @@ fn rule_meta(rule: Rule) -> (Severity, &'static str) {
             Severity::Warning,
             "Fewer than two splits, so no leakage check is possible",
         ),
+        Rule::AcquisitionConfounder => (
+            Severity::Info,
+            "Scanner, site or station appears in only one split",
+        ),
     }
 }
 

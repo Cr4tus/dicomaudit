@@ -1,6 +1,7 @@
 //! Audit medical-imaging datasets stored as DICOM files for leakage between
 //! train, validation and test splits.
 
+pub mod acquisition;
 pub mod cli;
 pub mod dataset;
 pub mod error;

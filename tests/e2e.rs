@@ -821,3 +821,97 @@ fn sarif_output_is_valid_deterministic_and_hides_ids() {
     let v: Value = serde_json::from_str(&shown.stdout).unwrap();
     assert_eq!(v["runs"][0]["results"][0]["properties"]["key"], "secret-77");
 }
+
+fn scanner_ds() -> Ds {
+    let ds = Ds::new();
+    ds.add(
+        "train/a.dcm",
+        &lone(1, 1)
+            .scanner("GE", "Revolution")
+            .institution("General Hospital"),
+    )
+    .add(
+        "train/b.dcm",
+        &lone(2, 2)
+            .scanner("GE", "Revolution")
+            .institution("General Hospital"),
+    )
+    .add(
+        "val/c.dcm",
+        &lone(3, 3)
+            .scanner("Siemens", "Flash")
+            .institution("Mercy Clinic"),
+    );
+    ds
+}
+
+#[test]
+fn acquisition_confounder_is_info_and_never_fails() {
+    let ds = scanner_ds();
+    let (code, v) = run_json(ds.root(), &["--fail-on", "warning"]);
+    assert_eq!(code, 0);
+    let f = findings(&v);
+    let confounders: Vec<_> = f
+        .iter()
+        .filter(|(rule, _, _)| rule == "acquisition-confounder")
+        .collect();
+    // Two scanners and two sites, each in one split only.
+    assert_eq!(confounders.len(), 4, "{f:?}");
+    assert!(confounders.iter().all(|(_, sev, _)| sev == "info"));
+    let scanner = &v["summary"]["acquisition"][0];
+    assert_eq!(scanner["attribute"], "scanner");
+    assert_eq!(scanner["evaluated"], true);
+    assert_eq!(scanner["values"][0]["value"], "GE / Revolution");
+    assert_eq!(scanner["values"][0]["files_by_split"]["train"], 2);
+    assert_eq!(scanner["values"][0]["files_by_split"]["val"], 0);
+}
+
+#[test]
+fn acquisition_text_report_has_a_per_split_table() {
+    let ds = scanner_ds();
+    let r = run(ds.root(), &[]);
+    assert_eq!(r.code, 0);
+    assert!(
+        r.stdout.contains("acquisition-confounder (4)"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("acquisition: scanner (3 of 3 files"));
+    assert!(r.stdout.contains("GE / Revolution"));
+    assert!(r.stdout.contains("train  val"));
+}
+
+#[test]
+fn sites_are_hashed_unless_show_ids() {
+    let ds = scanner_ds();
+    ds.add(
+        "val/d.dcm",
+        &lone(4, 4).scanner("Siemens", "Flash").station("CT-ROOM-7"),
+    );
+    for fmt in ["text", "json"] {
+        let r = run(ds.root(), &["--format", fmt]);
+        let out = r.stdout.to_lowercase();
+        for secret in ["general hospital", "mercy", "ct-room"] {
+            assert!(!out.contains(secret), "{fmt}: {secret} leaked\n{out}");
+        }
+        assert!(out.contains("ge / revolution"));
+    }
+    let shown = run(ds.root(), &["--show-ids"]);
+    assert!(shown.stdout.contains("General Hospital"));
+}
+
+#[test]
+fn files_without_acquisition_tags_do_not_warn() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1))
+        .add("val/b.dcm", &lone(2, 2))
+        .add("val/c.dcm", &lone(3, 3).scanner("GE", "Revolution"));
+    let (_, v) = run_json(ds.root(), &[]);
+    assert!(
+        findings(&v)
+            .iter()
+            .all(|(rule, _, _)| rule != "acquisition-confounder")
+    );
+    assert_eq!(v["summary"]["acquisition"][0]["evaluated"], false);
+    assert_eq!(v["summary"]["acquisition"][0]["files_with_value"], 1);
+}

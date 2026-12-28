@@ -96,10 +96,25 @@ Every finding has a stable rule id, a severity, a message and the files involved
 | `sop-instance-duplicate` | error / warning | The same `SOPInstanceUID` in more than one file: error across splits, warning within one split. |
 | `pixel-near-duplicate` | error / info | Images whose perceptual hashes are within `--hash-threshold` and that pass a pixel-level confirmation: error across splits, info within one split. |
 | `undecodable-pixels` | warning | Pixel data could not be decoded or hashed, with the reason. This includes files with no Pixel Data and images with no contrast. |
+| `acquisition-confounder` | info | A scanner (Manufacturer plus ManufacturerModelName), site (InstitutionName) or station (StationName) appears in only one split while the dataset has other values. A model can learn the scanner instead of the finding. Never fails the run, because `--fail-on` has no `info` level. See below. |
 | `unreadable-file` | warning | The file is not valid DICOM or is truncated, with the parse error. |
 | `insufficient-splits` | warning | Fewer than two splits were found (or no files at all), so a leakage audit cannot say anything. |
 
 A missing `StudyInstanceUID`, `SeriesInstanceUID` or `FrameOfReferenceUID` never links two files.
+
+### Acquisition confounders
+
+The text report ends with a per-split count table for each of scanner, site and station that at least one file carries:
+
+```
+acquisition: scanner (3 of 3 files have the tag)
+  value            train  val
+  GE / Revolution      2    0
+  Siemens / Flash      0    1
+```
+
+An attribute is evaluated only when at least 80 percent of the readable files have the tag and the dataset has two or more splits. Files without the tag are counted in a `(missing)` row. Values are compared trimmed and case-insensitively. The same table is in the JSON report under `summary.acquisition`.
+
 
 Only files with the extension `.dcm` (any case) are read in folder mode. DICOM files without that extension but with the `DICM` preamble are out of scope for v0.1. Symbolic links are not followed.
 
@@ -123,6 +138,8 @@ Decoding relies on `dicom-pixeldata` with its default decoders. Tests cover unco
 ## PHI hygiene
 
 Patient identifiers are not printed by default. The `key` of a `patient-overlap` finding is the first 8 hex characters of the SHA-256 of the normalised identifier (no salt), so the same patient has the same key in every run. A short unsalted hash of a guessable identifier can still be guessed, so treat the output as sensitive anyway. `--show-ids` prints the normalised value instead.
+
+Institution and station names are treated the same way: an 8-hex SHA-256 prefix unless `--show-ids` is given. Manufacturer and model are printed as they are.
 
 File paths and DICOM UIDs are printed as they are. Absolute paths are not included in reports.
 

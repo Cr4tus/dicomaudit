@@ -24,6 +24,10 @@ pub struct Meta {
     pub series_uid: Option<String>,
     pub frame_of_reference_uid: Option<String>,
     pub sop_instance_uid: Option<String>,
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    pub institution: Option<String>,
+    pub station: Option<String>,
     pub frames: u32,
 }
 
@@ -37,6 +41,8 @@ pub enum PixelOutcome {
     Undecodable(String),
 }
 
+// Nearly every record is `Parsed`, so boxing the larger variant would only add an allocation per file.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// Not valid DICOM or truncated; carries the parse error.
@@ -76,6 +82,10 @@ fn read_meta(obj: &DefaultDicomObject) -> Meta {
         series_uid: get_str(obj, tags::SERIES_INSTANCE_UID),
         frame_of_reference_uid: get_str(obj, tags::FRAME_OF_REFERENCE_UID),
         sop_instance_uid: get_str(obj, tags::SOP_INSTANCE_UID),
+        manufacturer: get_str(obj, tags::MANUFACTURER),
+        model: get_str(obj, tags::MANUFACTURER_MODEL_NAME),
+        institution: get_str(obj, tags::INSTITUTION_NAME),
+        station: get_str(obj, tags::STATION_NAME),
         frames: get_u32(obj, tags::NUMBER_OF_FRAMES).unwrap_or(1).max(1),
     }
 }
