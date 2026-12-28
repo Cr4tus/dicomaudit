@@ -76,7 +76,7 @@ The four metadata hygiene rules (the last four) only read header values. For `mi
   "settings": {
     "splits": null,
     "split_map": false,
-    "hash_threshold": 8,
+    "hash_threshold": 2,
     "pixels": true,
     "orientation_tolerant": false,
     "show_ids": false,

@@ -15,9 +15,8 @@ jobs:
       security-events: write # needed to upload SARIF
     steps:
       - uses: actions/checkout@v4
-      # The crate is not yet published, so this install will fail until it is.
-      # Until then, build from a checkout of the dicomaudit repository.
-      - run: cargo install dicomaudit
+      # The crate is not published on crates.io, so install from the repository.
+      - run: cargo install --git https://github.com/Cr4tus/dicomaudit
       # `|| true` keeps the job going so the report is uploaded even when
       # leaks are found. Remove it (and add `if: always()` to the upload step)
       # to fail the job on findings instead.

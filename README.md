@@ -32,7 +32,7 @@ If your data is not laid out by folder, write a JSON file that maps each path to
 dicomaudit check data --split-map map.json   # {"patients/a1.dcm": "train", "patients/b7.dcm": "test"}
 ```
 
-The example below uses a small generated dataset with planted leaks: an exact pixel copy, a resized and blurred copy, one patient in two splits, one study in two splits, and a broken file. You can generate it with `DICOMAUDIT_GEN_DIR=<dir> cargo test --test generate demo -- --ignored`.
+The example below uses a small generated dataset with planted leaks: an exact pixel copy, a resized and blurred copy, one patient in two splits, one study in two splits, and a broken file. You can generate it from a checkout of this repository with `DICOMAUDIT_GEN_DIR=<dir> cargo test --test generate demo -- --ignored`, which writes the `train`, `val` and `test` folders into `<dir>`; the output below calls that folder `demo`.
 
 ```text
 $ dicomaudit check demo
@@ -201,7 +201,7 @@ The tool is read-only: it never modifies, moves or deletes anything in the datas
 - Copies planted with new IDs, 10 of each kind: at thresholds 2, 4 and 8 all 10 exact, resized and blurred, noisy and brightened copies were found. 0 of 10 cropped copies were found. Rotated copies were found 10 of 10 with `--orientation-tolerant` and 0 of 10 without it at thresholds 2 and 4.
 - With `--orientation-tolerant` on the clean set, threshold 4 reported 39 false pairs (22 files). This was not measured at the default of 2.
 
-**Synthetic data.** On 20,000 generated images with different patients, `--orientation-tolerant` raised the number of spurious findings from 13 to 165. The images are simple blobs, so the number says little about real scans.
+**Synthetic data.** On 20,000 generated images with different patients, the default reported 4 spurious findings and `--orientation-tolerant` reported 50 (38 errors, 12 info). The images are simple blobs, so the number says little about real scans.
 
 ## Performance
 
@@ -209,12 +209,12 @@ Measured on one machine (10 cores, macOS, release build, warm file cache) with 2
 
 | Run | Time |
 |---|---|
-| `--no-pixels`, 1 thread | 0.86 s |
+| `--no-pixels`, 1 thread | 0.56 s |
 | `--no-pixels`, 10 threads | 0.22 s |
-| default, 1 thread | 7.96 s |
-| default, 10 threads | 4.88 s |
+| default, 1 thread | 7.5 s |
+| default, 10 threads | 4.7 to 5.0 s |
 
-With `--orientation-tolerant` the same files took about 5.6 to 6.5 s with 10 threads and 10.1 s with 1 thread. Results are the same for any thread count. Real scans are larger, so expect decoding to dominate.
+With `--orientation-tolerant` the same files took 4.8 s with 10 threads and 8.6 s with 1 thread. Results are the same for any thread count. Real scans are larger, so expect decoding to dominate.
 
 ## Development
 
