@@ -13,6 +13,7 @@ use crate::report::{Settings, Summary, render_json, render_text};
 use crate::rules::{DEFAULT_HASH_THRESHOLD, Finding, RuleConfig, Severity, audit};
 use crate::sarif::render_sarif;
 use crate::scan::scan;
+use crate::stats::{self, StatsSettings};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -29,6 +30,8 @@ pub struct Cli {
 pub enum Command {
     /// Check a dataset for leakage between splits
     Check(CheckArgs),
+    /// Summarise a dataset per split (counts only, no checks)
+    Stats(StatsArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -36,6 +39,13 @@ pub enum Format {
     Text,
     Json,
     Sarif,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum StatsFormat {
+    Text,
+    Json,
+    Markdown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -85,6 +95,31 @@ pub struct CheckArgs {
     pub show_ids: bool,
 }
 
+#[derive(Debug, clap::Args)]
+pub struct StatsArgs {
+    /// Dataset root; layout is ROOT/SPLIT/**/*.dcm
+    pub root: PathBuf,
+    /// Only use these split directories (comma separated)
+    #[arg(long, value_delimiter = ',', conflicts_with = "split_map")]
+    pub splits: Vec<String>,
+    /// JSON file mapping relative paths to split names, instead of folder layout
+    #[arg(long, value_name = "FILE")]
+    pub split_map: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: StatsFormat,
+}
+
+fn discover(
+    root: &std::path::Path,
+    splits: &[String],
+    map: Option<&PathBuf>,
+) -> Result<Vec<DatasetFile>> {
+    match map {
+        Some(map) => discover_split_map(root, map),
+        None => discover_folders(root, splits),
+    }
+}
+
 /// Exit code for the findings under the `--fail-on` policy.
 pub fn exit_code(findings: &[Finding], fail_on: FailOn) -> i32 {
     let threshold = match fail_on {
@@ -98,10 +133,7 @@ pub fn exit_code(findings: &[Finding], fail_on: FailOn) -> i32 {
 /// Runs `check`, writes the report to `out`, and returns the process exit code.
 pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
     let start = Instant::now();
-    let files: Vec<DatasetFile> = match &args.split_map {
-        Some(map) => discover_split_map(&args.root, map)?,
-        None => discover_folders(&args.root, &args.splits)?,
-    };
+    let files = discover(&args.root, &args.splits, args.split_map.as_ref())?;
     let records = scan(&files, !args.no_pixels);
     let cfg = RuleConfig {
         hash_threshold: args.hash_threshold,
@@ -129,6 +161,26 @@ pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
     Ok(exit_code(&findings, args.fail_on))
 }
 
+/// Runs `stats` and writes the summary to `out`. Returns 0; failures are errors.
+pub fn run_stats(args: &StatsArgs, out: &mut dyn Write) -> Result<i32> {
+    let files = discover(&args.root, &args.splits, args.split_map.as_ref())?;
+    // Header fields only: pixel data is never decoded.
+    let result = stats::compute(&scan(&files, false));
+    let text = match args.format {
+        StatsFormat::Text => stats::render_text(&result),
+        StatsFormat::Markdown => stats::render_markdown(&result),
+        StatsFormat::Json => {
+            let settings = StatsSettings {
+                splits: (!args.splits.is_empty()).then(|| args.splits.clone()),
+                split_map: args.split_map.is_some(),
+            };
+            stats::render_json(&settings, &result)?
+        }
+    };
+    out.write_all(text.as_bytes())?;
+    Ok(0)
+}
+
 /// Entry point used by the binary. Returns the exit code.
 pub fn main_with_args<I, T>(args: I) -> i32
 where
@@ -144,10 +196,13 @@ where
             return code;
         }
     };
-    let Command::Check(check) = cli.command;
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
-    match run_check(&check, &mut lock) {
+    let result = match &cli.command {
+        Command::Check(check) => run_check(check, &mut lock),
+        Command::Stats(args) => run_stats(args, &mut lock),
+    };
+    match result {
         Ok(code) => code,
         Err(Error::Output(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(e) => {
@@ -208,12 +263,48 @@ mod tests {
             "json",
         ])
         .unwrap();
-        let Command::Check(c) = cli.command;
+        let Command::Check(c) = cli.command else {
+            panic!("expected check");
+        };
         assert_eq!(c.splits, vec!["train", "val"]);
         assert_eq!(c.hash_threshold, 5);
         assert!(c.no_pixels);
         assert_eq!(c.fail_on, FailOn::Warning);
         assert_eq!(c.format, Format::Json);
+    }
+
+    #[test]
+    fn parses_stats_arguments() {
+        let cli = Cli::try_parse_from([
+            "dicomaudit",
+            "stats",
+            "data",
+            "--splits",
+            "train,val",
+            "--format",
+            "markdown",
+        ])
+        .unwrap();
+        let Command::Stats(s) = cli.command else {
+            panic!("expected stats");
+        };
+        assert_eq!(s.splits, vec!["train", "val"]);
+        assert_eq!(s.format, StatsFormat::Markdown);
+        assert!(
+            Cli::try_parse_from([
+                "dicomaudit",
+                "stats",
+                "d",
+                "--splits",
+                "a",
+                "--split-map",
+                "m"
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["dicomaudit", "stats", "d", "--hash-threshold", "4"]).is_err()
+        );
     }
 
     #[test]

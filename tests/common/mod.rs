@@ -119,6 +119,7 @@ pub struct Spec {
     pub study: Option<String>,
     pub series: Option<String>,
     pub frame_of_ref: Option<String>,
+    pub modality: Option<String>,
     pub sop: String,
     pub manufacturer: Option<String>,
     pub model: Option<String>,
@@ -126,7 +127,6 @@ pub struct Spec {
     pub station: Option<String>,
     pub image: Option<Image>,
     pub transfer_syntax: &'static str,
-    pub modality: Option<String>,
     pub burned_in: Option<String>,
     pub instance_number: Option<i32>,
     /// Overrides Rows and Columns (written even without pixel data).
@@ -145,6 +145,7 @@ impl Spec {
             study: None,
             series: None,
             frame_of_ref: None,
+            modality: None,
             sop: format!("2.25.{n}"),
             manufacturer: None,
             model: None,
@@ -152,7 +153,6 @@ impl Spec {
             station: None,
             image,
             transfer_syntax: uids::EXPLICIT_VR_LITTLE_ENDIAN,
-            modality: None,
             burned_in: None,
             instance_number: None,
             rows_cols: None,
@@ -180,6 +180,10 @@ impl Spec {
         self.frame_of_ref = Some(uid.to_string());
         self
     }
+    pub fn modality(mut self, m: &str) -> Self {
+        self.modality = Some(m.to_string());
+        self
+    }
     pub fn sop(mut self, uid: &str) -> Self {
         self.sop = uid.to_string();
         self
@@ -199,10 +203,6 @@ impl Spec {
     }
     pub fn transfer_syntax(mut self, ts: &'static str) -> Self {
         self.transfer_syntax = ts;
-        self
-    }
-    pub fn modality(mut self, v: &str) -> Self {
-        self.modality = Some(v.to_string());
         self
     }
     pub fn burned_in(mut self, v: &str) -> Self {

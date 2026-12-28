@@ -74,6 +74,22 @@ pixel-near-duplicate (2)
 Summary: 4 errors, 1 warning, 0 info in 0.01s
 ```
 
+### Dataset summary
+
+`dicomaudit stats <ROOT>` counts files, patients, studies, series, instances, frames and modalities per split, with no pass/fail logic. It takes `--splits` and `--split-map` like `check`, and `--format text|json|markdown`. Pixel data is not decoded. Patient counts are numbers only; identifiers are never printed. Unreadable files are counted in their own column. Files without a `PatientID` are counted in `No PatientID` and not as patients. The `Total` row counts distinct values over the whole dataset, so a patient present in two splits counts once there. The JSON shape is in [docs/output-schema.md](docs/output-schema.md).
+
+```text
+$ dicomaudit stats demo --format markdown
+| Split | Files | Unreadable | Patients | No PatientID | Studies | Series | Instances | Frames | Modalities |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| test | 2 | 0 | 2 | 0 | 2 | 2 | 2 | 2 | unknown 2 |
+| train | 4 | 0 | 3 | 0 | 4 | 4 | 4 | 4 | unknown 4 |
+| val | 4 | 1 | 3 | 0 | 3 | 3 | 3 | 3 | unknown 3 |
+| Total | 10 | 1 | 7 | 0 | 8 | 9 | 9 | 9 | unknown 9 |
+```
+
+The demo files carry no `Modality` tag, so they show as `unknown`. Exit code is 0, or 2 for usage and I/O errors.
+
 ### Exit codes
 
 | Code | Meaning |

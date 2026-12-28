@@ -103,3 +103,49 @@ The four metadata hygiene rules (the last four) only read header values. For `mi
 ## SARIF
 
 `--format sarif` is a separate format and does not use `schema_version`. It is a SARIF 2.1.0 log with one run. `tool.driver` has the name `dicomaudit`, the crate version and one `rules` entry per rule (`id`, `shortDescription`, `defaultConfiguration.level`). Each finding is a `result` with `ruleId`, `level` (`error`, `warning` or `note` for info), `message.text`, one `locations` entry per file (`artifactLocation.uri`, relative to the dataset root, forward slashes) and `properties` with `splits` and, when present, `key`. Results keep the order of the JSON `findings`. Output is byte-identical for equal inputs.
+
+# `stats` output
+
+`dicomaudit stats --format json` writes one JSON object with the same `schema_version` (`1`) and `tool` fields as above. It is deterministic and contains no patient identifiers, timing or absolute paths.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1`. |
+| `tool` | object | `name` and `version`. |
+| `settings` | object | `splits` (array of strings or `null`) and `split_map` (boolean). |
+| `splits` | object | Split name to a counts object, keys sorted. |
+| `totals` | object | A counts object over the whole dataset. Values are distinct counts, so a patient present in two splits counts once. |
+
+Counts object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `files` | integer | All files, including unreadable ones. |
+| `unreadable` | integer | Files that are not valid DICOM or are truncated. |
+| `patients` | integer | Distinct patients, using the same key as `patient-overlap` (case-folded `PatientID`, plus issuer when present). |
+| `files_without_patient_id` | integer | Readable files with no `PatientID`. They are not counted in `patients`. |
+| `studies` | integer | Distinct `StudyInstanceUID` values. Files without one are not counted. |
+| `series` | integer | Distinct `SeriesInstanceUID` values. Files without one are not counted. |
+| `instances` | integer | Readable files. |
+| `frames` | integer | Sum of `NumberOfFrames` (1 when absent) over readable files. |
+| `modalities` | object | Upper-cased `Modality` value to file count. Files without a value are counted as `"unknown"`. |
+
+```json
+{
+  "schema_version": 1,
+  "tool": { "name": "dicomaudit", "version": "0.1.0" },
+  "settings": { "splits": null, "split_map": false },
+  "splits": {
+    "train": {
+      "files": 3, "unreadable": 0, "patients": 2, "files_without_patient_id": 0,
+      "studies": 2, "series": 3, "instances": 3, "frames": 5,
+      "modalities": { "CT": 2, "MR": 1 }
+    }
+  },
+  "totals": {
+    "files": 3, "unreadable": 0, "patients": 2, "files_without_patient_id": 0,
+    "studies": 2, "series": 3, "instances": 3, "frames": 5,
+    "modalities": { "CT": 2, "MR": 1 }
+  }
+}
+```
