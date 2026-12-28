@@ -75,6 +75,9 @@ pub struct Image {
     pub bits: u16,
     pub frames: u32,
     pub blur_passes: u32,
+    /// Mirror left-right first, then rotate clockwise by this many quarter turns.
+    pub mirror: bool,
+    pub quarter_turns: u32,
 }
 
 impl Image {
@@ -86,6 +89,8 @@ impl Image {
             bits: 16,
             frames: 1,
             blur_passes: 0,
+            mirror: false,
+            quarter_turns: 0,
         }
     }
     pub fn size(mut self, w: usize, h: usize) -> Self {
@@ -105,10 +110,44 @@ impl Image {
         self.blur_passes = passes;
         self
     }
+    pub fn mirrored(mut self) -> Self {
+        self.mirror = true;
+        self
+    }
+    pub fn rotated(mut self, quarter_turns: u32) -> Self {
+        self.quarter_turns = quarter_turns % 4;
+        self
+    }
+    /// Stored width and height, after any rotation.
+    pub fn out_dims(&self) -> (usize, usize) {
+        if self.quarter_turns % 2 == 1 {
+            (self.h, self.w)
+        } else {
+            (self.w, self.h)
+        }
+    }
     /// Float samples of one frame, before quantisation.
     pub fn frame_samples(&self, frame: u32) -> Vec<f32> {
         let raw = blobs(self.w, self.h, self.seed + frame);
-        blur(&raw, self.w, self.h, self.blur_passes)
+        let (mut cur, mut w, mut h) =
+            (blur(&raw, self.w, self.h, self.blur_passes), self.w, self.h);
+        if self.mirror {
+            cur = (0..w * h)
+                .map(|i| cur[(i / w) * w + (w - 1 - i % w)])
+                .collect();
+        }
+        for _ in 0..self.quarter_turns {
+            // Clockwise: the new row y is the old column y, read bottom to top.
+            let mut next = Vec::with_capacity(cur.len());
+            for y in 0..w {
+                for x in 0..h {
+                    next.push(cur[(h - 1 - x) * w + y]);
+                }
+            }
+            cur = next;
+            std::mem::swap(&mut w, &mut h);
+        }
+        cur
     }
 }
 
@@ -320,12 +359,12 @@ pub fn build_object(spec: &Spec) -> InMemDicomObject {
             els.push(DataElement::new(
                 tags::ROWS,
                 VR::US,
-                PrimitiveValue::from(img.h as u16),
+                PrimitiveValue::from(img.out_dims().1 as u16),
             ));
             els.push(DataElement::new(
                 tags::COLUMNS,
                 VR::US,
-                PrimitiveValue::from(img.w as u16),
+                PrimitiveValue::from(img.out_dims().0 as u16),
             ));
         }
         els.push(DataElement::new(

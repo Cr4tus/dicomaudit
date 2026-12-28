@@ -20,6 +20,7 @@ pub struct Settings {
     pub split_map: bool,
     pub hash_threshold: u32,
     pub pixels: bool,
+    pub orientation_tolerant: bool,
     pub show_ids: bool,
     pub fail_on: String,
 }
@@ -239,6 +240,7 @@ Summary: 1 error, 0 warnings, 0 info in 1.23s
             split_map: false,
             hash_threshold: 8,
             pixels: true,
+            orientation_tolerant: false,
             show_ids: false,
             fail_on: "error".into(),
         };
@@ -254,6 +256,7 @@ Summary: 1 error, 0 warnings, 0 info in 1.23s
     "split_map": false,
     "hash_threshold": 8,
     "pixels": true,
+    "orientation_tolerant": false,
     "show_ids": false,
     "fail_on": "error"
   },

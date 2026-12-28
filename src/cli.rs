@@ -90,6 +90,9 @@ pub struct CheckArgs {
     /// Skip the pixel near-duplicate check
     #[arg(long)]
     pub no_pixels: bool,
+    /// Also find copies rotated by 90, 180 or 270 degrees or mirrored (slower)
+    #[arg(long)]
+    pub orientation_tolerant: bool,
     /// Exit with 1 when a finding of at least this severity exists
     #[arg(long, value_enum, default_value = "error")]
     pub fail_on: FailOn,
@@ -159,7 +162,7 @@ fn parse_ratio(s: &str) -> std::result::Result<f64, String> {
 /// and warnings to `err`. Returns the process exit code.
 pub fn run_split(args: &SplitArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32> {
     let files = discover_all(&args.root)?;
-    let records = scan(&files, false);
+    let records = scan(&files, false, false);
     let (items, unreadable) = items_from_records(&records);
     let opts = SplitOptions {
         names: args.names.clone(),
@@ -220,10 +223,11 @@ pub fn exit_code(findings: &[Finding], fail_on: FailOn) -> i32 {
 pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
     let start = Instant::now();
     let files = discover(&args.root, &args.splits, args.split_map.as_ref())?;
-    let records = scan(&files, !args.no_pixels);
+    let records = scan(&files, !args.no_pixels, args.orientation_tolerant);
     let cfg = RuleConfig {
         hash_threshold: args.hash_threshold,
         show_ids: args.show_ids,
+        orientation_tolerant: args.orientation_tolerant,
     };
     let findings = audit(&records, &cfg);
     let summary = Summary::new(&records, &findings, args.show_ids);
@@ -238,6 +242,7 @@ pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
                 split_map: args.split_map.is_some(),
                 hash_threshold: args.hash_threshold,
                 pixels: !args.no_pixels,
+                orientation_tolerant: args.orientation_tolerant,
                 show_ids: args.show_ids,
                 fail_on: args.fail_on.as_str().to_string(),
             };
@@ -251,7 +256,7 @@ pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
 pub fn run_stats(args: &StatsArgs, out: &mut dyn Write) -> Result<i32> {
     let files = discover(&args.root, &args.splits, args.split_map.as_ref())?;
     // Header fields only: pixel data is never decoded.
-    let result = stats::compute(&scan(&files, false));
+    let result = stats::compute(&scan(&files, false, false));
     let text = match args.format {
         StatsFormat::Text => stats::render_text(&result),
         StatsFormat::Markdown => stats::render_markdown(&result),
@@ -344,6 +349,7 @@ mod tests {
             "--hash-threshold",
             "5",
             "--no-pixels",
+            "--orientation-tolerant",
             "--fail-on",
             "warning",
             "--format",
@@ -356,6 +362,7 @@ mod tests {
         assert_eq!(c.splits, vec!["train", "val"]);
         assert_eq!(c.hash_threshold, 5);
         assert!(c.no_pixels);
+        assert!(c.orientation_tolerant);
         assert_eq!(c.fail_on, FailOn::Warning);
         assert_eq!(c.format, Format::Json);
     }

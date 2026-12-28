@@ -6,8 +6,8 @@ use serde::Serialize;
 
 use crate::acquisition;
 use crate::extract::{Meta, PixelOutcome, Record, Status};
-use crate::index::near_pairs;
-use crate::pixel::{PixelSig, confirm};
+use crate::index::{near_pairs, near_variant_pairs};
+use crate::pixel::{Orientation, PixelSig, confirm, confirm_oriented};
 use crate::sha256::sha256_hex;
 
 /// Default maximum dHash Hamming distance (out of 64 bits) for near-duplicates.
@@ -110,6 +110,8 @@ pub struct Finding {
 pub struct RuleConfig {
     pub hash_threshold: u32,
     pub show_ids: bool,
+    /// Also match copies that are rotated by multiples of 90 degrees or mirrored.
+    pub orientation_tolerant: bool,
 }
 
 impl Default for RuleConfig {
@@ -117,6 +119,7 @@ impl Default for RuleConfig {
         RuleConfig {
             hash_threshold: DEFAULT_HASH_THRESHOLD,
             show_ids: false,
+            orientation_tolerant: false,
         }
     }
 }
@@ -210,7 +213,7 @@ fn union_find_root(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-fn pixel_findings(records: &[Record], threshold: u32) -> Vec<Finding> {
+fn pixel_findings(records: &[Record], threshold: u32, orientation: bool) -> Vec<Finding> {
     let hashed: Vec<(&Record, &PixelSig)> = records
         .iter()
         .filter_map(|r| match &r.status {
@@ -228,11 +231,32 @@ fn pixel_findings(records: &[Record], threshold: u32) -> Vec<Finding> {
     // of different patients join unrelated images into one large false cluster.
     let mut parent: Vec<usize> = (0..hashed.len()).collect();
     let mut linked = vec![false; hashed.len()];
-    let mut cross: Vec<(&Record, &Record)> = Vec::new();
+    let mut moved = vec![false; hashed.len()];
+    // Confirmed pairs `(i, j)` with `i < j`; the value is the transform that
+    // relates them, `None` for an unchanged match. A direct match wins over a
+    // transformed one, and among transforms the lowest-ordered one wins, so
+    // the label does not depend on which file queried which.
+    let mut matched: BTreeMap<(usize, usize), Option<Orientation>> = BTreeMap::new();
     for (i, j) in near_pairs(&hashes, threshold) {
-        if !confirm(hashed[i].1, hashed[j].1) {
-            continue;
+        if confirm(hashed[i].1, hashed[j].1) {
+            matched.insert((i, j), None);
         }
+    }
+    if orientation {
+        let variants: Vec<&[u64]> = hashed.iter().map(|(_, s)| s.variants.as_slice()).collect();
+        for (i, j, k) in near_variant_pairs(&hashes, &variants, threshold) {
+            let t = Orientation::OTHERS[k];
+            if !confirm_oriented(hashed[i].1, hashed[j].1, t) {
+                continue;
+            }
+            let slot = matched.entry((i.min(j), i.max(j))).or_insert(Some(t));
+            if let Some(old) = slot {
+                *old = (*old).min(t);
+            }
+        }
+    }
+    let mut cross: Vec<(&Record, &Record, Option<Orientation>)> = Vec::new();
+    for ((i, j), t) in matched {
         let (a, b) = (hashed[i].0, hashed[j].0);
         if a.split == b.split {
             let (ri, rj) = (
@@ -242,38 +266,53 @@ fn pixel_findings(records: &[Record], threshold: u32) -> Vec<Finding> {
             parent[ri.max(rj)] = ri.min(rj);
             linked[i] = true;
             linked[j] = true;
+            moved[i] |= t.is_some();
+            moved[j] |= t.is_some();
         } else {
-            cross.push((a, b));
+            cross.push((a, b, t));
         }
     }
-    for (a, b) in cross {
+    for (a, b, t) in cross {
         let mut files = vec![a.rel.clone(), b.rel.clone()];
         files.sort();
         let splits = sorted_unique([&a.split, &b.split].into_iter());
+        let how = t
+            .map(|t| format!(" (one image {})", t.label()))
+            .unwrap_or_default();
         out.push(Finding {
             rule: Rule::PixelNearDuplicate,
             severity: Severity::Error,
-            message: format!("near-identical pixels across splits: {}", splits.join(", ")),
+            message: format!(
+                "near-identical pixels across splits: {}{how}",
+                splits.join(", ")
+            ),
             files,
             splits,
             key: None,
         });
     }
     out.sort_by(|x, y| x.files.cmp(&y.files));
-    let mut clusters: BTreeMap<usize, Vec<&Record>> = BTreeMap::new();
+    let mut clusters: BTreeMap<usize, (Vec<&Record>, bool)> = BTreeMap::new();
     for i in 0..hashed.len() {
         if linked[i] {
             let root = union_find_root(&mut parent, i);
-            clusters.entry(root).or_default().push(hashed[i].0);
+            let entry = clusters.entry(root).or_default();
+            entry.0.push(hashed[i].0);
+            entry.1 |= moved[i];
         }
     }
-    out.extend(clusters.into_values().map(|rs| {
+    out.extend(clusters.into_values().map(|(rs, rotated)| {
         let splits = sorted_unique(rs.iter().map(|r| &r.split));
+        let how = if rotated {
+            " (some rotated or mirrored)"
+        } else {
+            ""
+        };
         Finding {
             rule: Rule::PixelNearDuplicate,
             severity: Severity::Info,
             message: format!(
-                "{} images with near-identical pixels within split {}",
+                "{} images with near-identical pixels within split {}{how}",
                 rs.len(),
                 splits[0]
             ),
@@ -599,7 +638,11 @@ pub fn audit(records: &[Record], cfg: &RuleConfig) -> Vec<Finding> {
         });
     }
 
-    out.extend(pixel_findings(records, cfg.hash_threshold));
+    out.extend(pixel_findings(
+        records,
+        cfg.hash_threshold,
+        cfg.orientation_tolerant,
+    ));
     out.extend(acquisition::analyze(records, cfg.show_ids).1);
     out.extend(hygiene_findings(records));
 
@@ -613,7 +656,7 @@ pub fn audit(records: &[Record], cfg: &RuleConfig) -> Vec<Finding> {
 mod tests {
     use super::*;
     use crate::fixtures::blobs;
-    use crate::pixel::signature;
+    use crate::pixel::{Orientation, signature, signature_with};
 
     fn meta() -> Meta {
         Meta {
@@ -941,6 +984,109 @@ mod tests {
         assert_eq!(within.severity, Severity::Info);
     }
 
+    /// A record whose image is `blobs(size, size, seed)` after `t`, hashed with variants.
+    fn transformed(rel: &str, split: &str, seed: u32, t: Orientation, variants: bool) -> Record {
+        let (px, w, h) = t.apply(&blobs(64, 64, seed), 64, 64);
+        let sig = signature_with(&px, w, h, variants).unwrap();
+        Record {
+            rel: rel.into(),
+            split: split.into(),
+            status: Status::Parsed {
+                meta: Meta {
+                    patient_id: Some(rel.into()),
+                    ..meta()
+                },
+                pixel: PixelOutcome::Hashed(sig),
+            },
+        }
+    }
+
+    fn oriented_cfg() -> RuleConfig {
+        RuleConfig {
+            orientation_tolerant: true,
+            ..cfg()
+        }
+    }
+
+    #[test]
+    fn transformed_copies_need_the_flag() {
+        for t in Orientation::OTHERS {
+            let recs = [
+                transformed("train/a.dcm", "train", 4, Orientation::Identity, true),
+                transformed("val/b.dcm", "val", 4, t, true),
+                transformed("test/c.dcm", "test", 9, Orientation::Identity, true),
+            ];
+            assert!(
+                of(&audit(&recs, &cfg()), Rule::PixelNearDuplicate).is_empty(),
+                "{t:?} without flag"
+            );
+            let f = audit(&recs, &oriented_cfg());
+            let p = of(&f, Rule::PixelNearDuplicate);
+            assert_eq!(p.len(), 1, "{t:?}");
+            assert_eq!(p[0].files, vec!["train/a.dcm", "val/b.dcm"]);
+            assert_eq!(p[0].severity, Severity::Error);
+            assert!(p[0].message.contains(t.label()), "{t:?}: {}", p[0].message);
+            // Same result when the copy comes first and in a repeat run.
+            let swapped = [recs[1].clone(), recs[0].clone(), recs[2].clone()];
+            assert_eq!(
+                of(&audit(&swapped, &oriented_cfg()), Rule::PixelNearDuplicate)[0].message,
+                p[0].message
+            );
+            assert_eq!(f, audit(&recs, &oriented_cfg()));
+        }
+    }
+
+    #[test]
+    fn flag_without_variants_changes_nothing() {
+        let recs = [
+            transformed("train/a.dcm", "train", 4, Orientation::Identity, false),
+            transformed("val/b.dcm", "val", 4, Orientation::Rot90, false),
+        ];
+        assert!(of(&audit(&recs, &oriented_cfg()), Rule::PixelNearDuplicate).is_empty());
+    }
+
+    #[test]
+    fn direct_match_is_not_labelled_as_transformed() {
+        let recs = [
+            transformed("train/a.dcm", "train", 4, Orientation::Identity, true),
+            transformed("val/b.dcm", "val", 4, Orientation::Identity, true),
+        ];
+        let f = audit(&recs, &oriented_cfg());
+        let p = of(&f, Rule::PixelNearDuplicate);
+        assert_eq!(p.len(), 1);
+        assert!(!p[0].message.contains('('), "{}", p[0].message);
+    }
+
+    #[test]
+    fn transformed_copy_within_a_split_is_an_info_cluster() {
+        let recs = [
+            transformed("train/a.dcm", "train", 4, Orientation::Identity, true),
+            transformed("train/b.dcm", "train", 4, Orientation::FlipH, true),
+            transformed("val/c.dcm", "val", 9, Orientation::Identity, true),
+        ];
+        let f = audit(&recs, &oriented_cfg());
+        let p = of(&f, Rule::PixelNearDuplicate);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].severity, Severity::Info);
+        assert!(p[0].message.contains("rotated or mirrored"));
+    }
+
+    #[test]
+    fn unrelated_images_stay_unflagged_with_the_flag() {
+        let recs: Vec<Record> = (0..12)
+            .map(|i| {
+                transformed(
+                    &format!("s{}/{i}.dcm", i % 3),
+                    &format!("s{}", i % 3),
+                    100 + i,
+                    Orientation::Identity,
+                    true,
+                )
+            })
+            .collect();
+        assert!(of(&audit(&recs, &oriented_cfg()), Rule::PixelNearDuplicate).is_empty());
+    }
+
     #[test]
     fn unrelated_images_are_not_flagged() {
         let recs: Vec<Record> = (0..12)
@@ -967,6 +1113,7 @@ mod tests {
                     ..meta()
                 },
                 pixel: PixelOutcome::Hashed(PixelSig {
+                    variants: Vec::new(),
                     hash,
                     thumb: vec![100; 256],
                 }),
@@ -996,6 +1143,7 @@ mod tests {
                     ..meta()
                 },
                 pixel: PixelOutcome::Hashed(PixelSig {
+                    variants: Vec::new(),
                     hash,
                     thumb: vec![100; 256],
                 }),
@@ -1022,6 +1170,7 @@ mod tests {
                     ..meta()
                 },
                 pixel: PixelOutcome::Hashed(PixelSig {
+                    variants: Vec::new(),
                     hash: 42,
                     thumb: vec![fill; 256],
                 }),

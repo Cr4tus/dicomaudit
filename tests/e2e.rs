@@ -126,6 +126,62 @@ fn exact_pixel_copy_across_train_and_val() {
     );
 }
 
+// Rotated and mirrored copies need `--orientation-tolerant`.
+#[test]
+fn rotated_and_mirrored_copies_are_found_only_with_the_flag() {
+    let transforms: [(&str, Image, &str); 5] = [
+        ("mirror", Image::new(1).mirrored(), "mirrored horizontally"),
+        ("rot90", Image::new(1).rotated(1), "rotated by 90 degrees"),
+        ("rot180", Image::new(1).rotated(2), "rotated by 180 degrees"),
+        ("rot270", Image::new(1).rotated(3), "rotated by 90 degrees"),
+        (
+            "flipv",
+            Image::new(1).mirrored().rotated(2),
+            "mirrored vertically",
+        ),
+    ];
+    for (name, image, label) in transforms {
+        let ds = Ds::new();
+        let copy = format!("val/{name}.dcm");
+        ds.add("train/a.dcm", &lone(1, 1))
+            .add(&copy, &lone(2, 1).clone_with_image(image))
+            .add("test/c.dcm", &lone(3, 50));
+        let (code, v) = run_json(ds.root(), &[]);
+        assert_eq!((code, findings(&v).len()), (0, 0), "{name} without flag");
+        assert_eq!(v["settings"]["orientation_tolerant"], false);
+
+        let (code, v) = run_json(ds.root(), &["--orientation-tolerant"]);
+        assert_eq!(code, 1, "{name}");
+        assert_eq!(
+            findings(&v),
+            vec![f(
+                "pixel-near-duplicate",
+                "error",
+                &["train/a.dcm", copy.as_str()]
+            )],
+            "{name}"
+        );
+        let msg = v["findings"][0]["message"].as_str().unwrap();
+        assert!(msg.contains(label), "{name}: {msg}");
+        assert_eq!(v["settings"]["orientation_tolerant"], true);
+        // Deterministic.
+        let again = run_json(ds.root(), &["--orientation-tolerant"]);
+        assert_eq!(again.1["findings"], v["findings"]);
+    }
+}
+
+#[test]
+fn orientation_tolerant_keeps_unrelated_images_unflagged() {
+    let ds = Ds::new();
+    for n in 0..12u32 {
+        let split = ["train", "val", "test"][(n % 3) as usize];
+        ds.add(&format!("{split}/{n}.dcm"), &lone(n, 100 + n));
+    }
+    let (code, v) = run_json(ds.root(), &["--orientation-tolerant"]);
+    assert_eq!(code, 0);
+    assert!(findings(&v).is_empty(), "{:?}", findings(&v));
+}
+
 // (b)
 #[test]
 fn resized_and_blurred_copy_across_train_and_val() {
@@ -711,6 +767,7 @@ fn hash_threshold_option_is_honoured() {
                 split: "x".into(),
             },
             true,
+            false,
         );
         match rec.status {
             Status::Parsed {

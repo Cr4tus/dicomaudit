@@ -22,6 +22,7 @@ The output contains no timing and no absolute paths. For the same dataset and op
 | `split_map` | boolean | Whether `--split-map` was used. |
 | `hash_threshold` | integer | Hamming threshold in effect. |
 | `pixels` | boolean | `false` with `--no-pixels`. |
+| `orientation_tolerant` | boolean | Whether `--orientation-tolerant` was used. With it, a `pixel-near-duplicate` message can end in `(one image rotated by 90 degrees)` or similar. |
 | `show_ids` | boolean | Whether raw patient identifiers, institution and station names were requested. |
 | `fail_on` | string | `"error"`, `"warning"` or `"never"`. |
 
@@ -77,6 +78,7 @@ The four metadata hygiene rules (the last four) only read header values. For `mi
     "split_map": false,
     "hash_threshold": 8,
     "pixels": true,
+    "orientation_tolerant": false,
     "show_ids": false,
     "fail_on": "error"
   },

@@ -22,7 +22,7 @@ cargo install --path .
 
 ```sh
 dicomaudit check <ROOT> [--splits train,val,test] [--split-map FILE] [--format text|json|sarif]
-                        [--hash-threshold N] [--no-pixels] [--fail-on error|warning|never]
+                        [--hash-threshold N] [--no-pixels] [--orientation-tolerant] [--fail-on error|warning|never]
                         [--show-ids]
 ```
 
@@ -35,6 +35,7 @@ The expected layout is `ROOT/<split>/**/*.dcm`. The split is the first directory
 | `--format` | `text` (default), `json` or `sarif` (SARIF 2.1.0). See [docs/output-schema.md](docs/output-schema.md) and [SARIF output](#sarif-output). |
 | `--hash-threshold N` | Maximum Hamming distance between 64-bit perceptual hashes, 0 to 32. Default 4. |
 | `--no-pixels` | Skip pixel decoding and the near-duplicate check. Header checks only; much faster. |
+| `--orientation-tolerant` | Also find copies that are rotated by 90, 180 or 270 degrees or mirrored (7 transforms). Off by default: it adds scan time and, on synthetic data, many more matches. See "How pixel matching works". |
 | `--fail-on` | Lowest severity that makes the exit code 1: `error` (default), `warning` or `never`. |
 | `--show-ids` | Print raw `PatientID` values instead of hash prefixes. |
 
@@ -159,7 +160,8 @@ Only files with the extension `.dcm` (any case) are read in folder mode. DICOM f
 3. A 64-bit difference hash (dHash, 9x8 box-filtered grid) and a 16x16 thumbnail are stored per image.
 4. Candidate pairs are found with a multi-index Hamming search (the 64 bits are split into `threshold + 1` chunks and only hashes sharing a chunk are compared), not an all-pairs scan. A quadratic version exists only as a test oracle.
 5. A candidate is reported only if its thumbnails differ by at most 0.05 on average (0..1 scale).
-6. Each confirmed pair that spans two splits is reported as its own error finding, so unrelated images are never chained into one large group. Matches inside a single split are grouped into clusters and reported as info.
+6. With `--orientation-tolerant`, each image also gets the dHashes of its 7 rotated and mirrored versions (computed from the transformed pixels). These are used as queries against the normal index, so the index does not grow. A match is confirmed by comparing the thumbnail of one image, transformed the same way, with the other, and the finding message names the transform (for example `(one image rotated by 90 degrees)`). Cross-split matches stay direct pairs. This costs 7 extra resize passes per image and 56 bytes of memory per image.
+7. Each confirmed pair that spans two splits is reported as its own error finding, so unrelated images are never chained into one large group. Matches inside a single split are grouped into clusters and reported as info.
 
 Distances (out of 64 bits) measured on synthetic data, which led to an earlier default of 8: on 800 synthetic copies (resized to 40 to 160 pixels, with up to 3 blur passes), the largest hash distance was 8 and the 95th percentile was 3. The confirmation limit of 0.05 sits between the largest copy difference (0.043) and the smallest difference among unrelated pairs with a matching hash (0.050). These numbers come from synthetic images only. A test on real CT scans (below) showed that 8 produces many false matches on real data, so the default is now 4.
 
@@ -183,10 +185,11 @@ File paths and DICOM UIDs are printed as they are. Absolute paths are not includ
 - Header checks are only as good as the headers. Patients re-enrolled under a new ID, anonymised datasets with regenerated UIDs, or missing tags cannot be linked.
 - A clean report is not proof that there is no leakage.
 - A file with an `IssuerOfPatientID` and a file of the same patient without one get different keys.
-- Perceptual matching can produce false positives (visually similar but distinct images) and false negatives (heavily cropped or rotated copies).
+- Perceptual matching can produce false positives (visually similar but distinct images) and false negatives (cropped copies, and rotated or mirrored copies unless `--orientation-tolerant` is given).
 - Observed on synthetic data: 20,000 generated images made of random smooth blobs, all with different patients, produced 30 spurious pixel clusters (20 across splits, 10 within a split).
 - Observed on real CT data: 280 slices from 14 patients of the LIDC-IDRI collection (The Cancer Imaging Archive, CC BY 3.0; 20 central slices per patient, split by patient into 8 train, 3 val and 3 test patients, so no real leakage). The header checks reported nothing, as they should. The pixel check at the default threshold of 8 reported 5 cross-split clusters containing 175 of the 280 files, all false positives: clusters grow by chaining, and similar-looking slices of different patients link them. At `--hash-threshold 4` it reported 2 clusters with 25 files. That run used the old transitive clustering. Since then cross-split matches are reported as direct pairs and the default is 4; this has not been re-measured on the real data. Treat `pixel-near-duplicate` findings on CT data as leads to inspect, not proof.
-- On the same real data, copies planted with new IDs (10 each) were found at thresholds 4 to 16 for exact copies, resized and blurred copies, noise and brightness changes. Copies cropped to 90% and copies rotated by 90 degrees were not found (0 of 10 each; at thresholds 8 to 16 one rotated copy was found).
+- On the same real data, copies planted with new IDs (10 each) were found at thresholds 4 to 16 for exact copies, resized and blurred copies, noise and brightness changes. Copies cropped to 90% and copies rotated by 90 degrees were not found (0 of 10 each; at thresholds 8 to 16 one rotated copy was found). Those rotation runs predate `--orientation-tolerant`, which has been tested on synthetic data only, not on real scans.
+- On the synthetic 20,000-file set described above, `--orientation-tolerant` raised the number of spurious findings from 13 to 165 (123 errors, 42 info). The synthetic images are simple blobs, so many look alike under some rotation; real scans were not measured. Review these findings as leads.
 - Header checks on real data: two patients whose slices were split across train and val were reported as `patient-overlap`, `study-overlap`, `series-overlap` and `frame-of-reference-overlap`, and nothing else was reported with `--no-pixels`.
 - Files are read-only: the tool never modifies, moves or deletes anything in the dataset.
 
@@ -201,7 +204,7 @@ Measured on one machine (10 cores, macOS, release build, warm file cache) with 2
 | default, 1 thread | 7.96 s |
 | default, 10 threads | 4.88 s |
 
-Results are identical for any thread count. Real scans are larger than these files, so expect decoding to dominate.
+The same files with `--orientation-tolerant` took about 5.6 to 6.5 s with 10 threads (the two runs differed by more than the effect) and 10.1 s with 1 thread. Results are identical for any thread count. Real scans are larger than these files, so expect decoding to dominate.
 
 ## Development
 

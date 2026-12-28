@@ -9,7 +9,7 @@ use dicom_object::{DefaultDicomObject, OpenFileOptions, Tag};
 use dicom_pixeldata::PixelDecoder;
 
 use crate::dataset::DatasetFile;
-use crate::pixel::{PixelSig, signature};
+use crate::pixel::{PixelSig, signature_with};
 
 /// Refuse to decode frames larger than this many pixels (guards memory use on
 /// corrupt headers).
@@ -113,7 +113,7 @@ fn read_meta(obj: &DefaultDicomObject) -> Meta {
 }
 
 /// Hashes the middle frame (index `(frames - 1) / 2`).
-fn hash_pixels(obj: &DefaultDicomObject, frames: u32) -> PixelOutcome {
+fn hash_pixels(obj: &DefaultDicomObject, frames: u32, orientation: bool) -> PixelOutcome {
     if obj.get(tags::PIXEL_DATA).is_none() {
         return PixelOutcome::Undecodable("no Pixel Data element".into());
     }
@@ -142,7 +142,7 @@ fn hash_pixels(obj: &DefaultDicomObject, frames: u32) -> PixelOutcome {
             .map(|px| px.iter().sum::<f32>() / spp as f32)
             .collect()
     };
-    match signature(&gray, w, h) {
+    match signature_with(&gray, w, h, orientation) {
         Ok(sig) => PixelOutcome::Hashed(sig),
         Err(e) => PixelOutcome::Undecodable(e.to_string()),
     }
@@ -163,7 +163,7 @@ fn describe(err: &dyn std::error::Error, path: &Path) -> String {
         .replace(&shown, "<file>")
 }
 
-fn read_status(path: &Path, pixels: bool) -> Status {
+fn read_status(path: &Path, pixels: bool, orientation: bool) -> Status {
     let mut options = OpenFileOptions::new();
     if !pixels {
         options = options.read_until(tags::PIXEL_DATA);
@@ -174,7 +174,7 @@ fn read_status(path: &Path, pixels: bool) -> Status {
     };
     let meta = read_meta(&obj);
     let pixel = if pixels {
-        hash_pixels(&obj, meta.frames)
+        hash_pixels(&obj, meta.frames, orientation)
     } else {
         PixelOutcome::NotRequested
     };
@@ -183,10 +183,12 @@ fn read_status(path: &Path, pixels: bool) -> Status {
 
 /// Reads one file. Never panics: a panic inside the DICOM parser is reported
 /// as an unreadable file.
-pub fn read_record(file: &DatasetFile, pixels: bool) -> Record {
+pub fn read_record(file: &DatasetFile, pixels: bool, orientation: bool) -> Record {
     // AssertUnwindSafe: the closure only borrows read-only data and returns an owned value.
-    let status = catch_unwind(AssertUnwindSafe(|| read_status(&file.abs, pixels)))
-        .unwrap_or_else(|_| Status::Unreadable("internal error while parsing file".into()));
+    let status = catch_unwind(AssertUnwindSafe(|| {
+        read_status(&file.abs, pixels, orientation)
+    }))
+    .unwrap_or_else(|_| Status::Unreadable("internal error while parsing file".into()));
     Record {
         rel: file.rel.clone(),
         split: file.split.clone(),
@@ -209,6 +211,7 @@ mod tests {
                 split: "train".into(),
             },
             pixels,
+            false,
         )
     }
 
