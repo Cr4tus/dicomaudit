@@ -101,10 +101,10 @@ Every finding has a rule id, a severity, a message and the files involved. Paths
 | `missing-patient-id` | warning | A file with no `PatientID`. It cannot be checked for patient overlap and is never silently skipped. |
 | `burned-in-annotation` | warning | `BurnedInAnnotation` (0028,0301) is `YES`: the pixels may contain text with patient data. |
 | `mixed-modality` | warning | One series whose files carry more than one `Modality`. |
-| `inconsistent-series-geometry` | warning | In one series, files differ from the most common `Rows`/`Columns`, `PixelSpacing` or `ImageOrientationPatient` (tolerance 0.001). Multi-frame files keep spacing and orientation in functional groups, which are not read. |
+| `inconsistent-series-geometry` | warning | In one series, files differ from the most common `Rows`/`Columns`, `PixelSpacing` or `ImageOrientationPatient` (tolerance 0.001). Nothing is reported unless one value covers more than half of the series, which keeps 3-plane localizer series quiet. Multi-frame files keep spacing and orientation in functional groups, which are not read. |
 | `duplicate-instance-number` | info | Two files with different SOP Instance UIDs share an `InstanceNumber` in one series. |
-| `acquisition-confounder` | info | A scanner, site or station appears in only one split. See below. |
-| `undecodable-pixels` | warning | Pixel data could not be decoded or hashed, or the image has no contrast. |
+| `acquisition-confounder` | info | A scanner, site or station used for at least 2 patients appears in only one split. See below. |
+| `undecodable-pixels` | warning | Pixel data could not be decoded or hashed, or the image has no contrast. Segmentations, reports and radiotherapy objects (`SEG`, `SR`, `PR`, `KO`, `DOC`, `REG`, `RTSTRUCT`, `RTPLAN`, `RTDOSE`) are not hashed. |
 | `unreadable-file` | warning | The file is not valid DICOM or is truncated. |
 | `insufficient-splits` | warning | Fewer than two splits were found, so no leakage check is possible. |
 
@@ -121,7 +121,7 @@ acquisition: scanner (3 of 3 files have the tag)
   Siemens / Flash      0    1
 ```
 
-An attribute is checked only when at least 80 percent of the readable files have the tag and there are two or more splits. The table is also in the JSON report under `summary.acquisition`. The rule is info only, so it never fails the run.
+An attribute is checked only when at least 80 percent of the readable files have the tag and there are two or more splits. A value is reported only if at least 2 different patients carry it, because a scanner that scanned one patient is in one split by definition. Segmentation, report and radiotherapy files are left out of the table. The table is also in the JSON report under `summary.acquisition`. The rule is info only, so it never fails the run.
 
 ## Options for `check`
 
@@ -177,7 +177,7 @@ dicomaudit check <ROOT> --split-map map.json
 
 ## SARIF and CI
 
-`--format sarif` writes a SARIF 2.1.0 log for code-scanning tools. Rule ids are the rule names, severities map to `error`, `warning` and `note`, and each result lists the files involved (paths relative to `ROOT`). The linking key is in `properties.key`, hashed unless `--show-ids` is given. The output has not been checked against the official SARIF schema. A GitHub Actions example is in [examples/github-actions.yml](examples/github-actions.yml); it has not been run.
+`--format sarif` writes a SARIF 2.1.0 log for code-scanning tools. Rule ids are the rule names, severities map to `error`, `warning` and `note`, and each result lists the files involved (paths relative to `ROOT`). The linking key is in `properties.key`, hashed unless `--show-ids` is given. Two outputs from real data (93 and 171 results) were validated against the official SARIF 2.1.0 schema with no errors. A GitHub Actions example is in [examples/github-actions.yml](examples/github-actions.yml); it has not been run.
 
 ## Privacy
 
@@ -191,7 +191,8 @@ The tool is read-only: it never modifies, moves or deletes anything in the datas
 - The pixel check finds visually similar images, so it can report two different images that look alike. Treat `pixel-near-duplicate` as a lead to inspect.
 - It does not find cropped copies. Rotated and mirrored copies are found only with `--orientation-tolerant`.
 - Decoding uses `dicom-pixeldata`. Tests cover uncompressed Implicit VR Little Endian, Explicit VR Little Endian and Explicit VR Big Endian files. Compressed transfer syntaxes are not covered by tests here.
-- The metadata rules and the `split`, `stats` and SARIF features have been tested on generated data only.
+- The metadata rules, `split`, `stats` and SARIF were also run on 1,260 real files (41 patients, 6 TCIA collections, mostly MR plus some CT and SEG). Not covered: site and station values (TCIA removes them), real `BurnedInAnnotation=YES` data, multi-frame files, `--group-by study` and `--orientation-tolerant`.
+- Localizer (scout) images from different patients can still match each other in the pixel check.
 
 **Real CT test.** 280 slices from 14 patients of the LIDC-IDRI collection (The Cancer Imaging Archive, CC BY 3.0; 20 central slices per patient), split by patient into 8 train, 3 val and 3 test patients, so there was no real leakage.
 

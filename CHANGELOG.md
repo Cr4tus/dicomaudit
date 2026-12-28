@@ -11,6 +11,9 @@
 - New `--orientation-tolerant` option: also finds pixel copies that are rotated by 90, 180 or 270 degrees or mirrored. Off by default. The JSON `settings` object gains `orientation_tolerant`.
 - `pixel-near-duplicate`: cross-split matches are now reported as direct pairs instead of transitive clusters. Matches within one split are still clustered (info).
 - Default `--hash-threshold` lowered from 8 to 2, after false positives on real CT data.
+- `inconsistent-series-geometry` reports nothing unless one value covers more than half of the series (3-plane localizers no longer fire).
+- Segmentation, report and radiotherapy objects (`SEG`, `SR`, `PR`, `KO`, `DOC`, `REG`, `RTSTRUCT`, `RTPLAN`, `RTDOSE`) are skipped by the pixel check and the acquisition table.
+- `acquisition-confounder` is reported only for values carried by at least 2 patients.
 - MIT license added.
 
 ## 0.1.0

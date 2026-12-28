@@ -63,9 +63,9 @@ Three objects, in the order `scanner`, `site`, `station`:
 
 Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-patient-id`, `patient-overlap`, `study-overlap`, `series-overlap`, `frame-of-reference-overlap`, `sop-instance-duplicate`, `undecodable-pixels`, `pixel-near-duplicate`, `acquisition-confounder`, `burned-in-annotation`, `mixed-modality`, `inconsistent-series-geometry`, `duplicate-instance-number`.
 
-`acquisition-confounder` is always `info`. It is raised when an evaluated attribute has two or more distinct values and one of them occurs in a single split. `key` is the displayed value (a hash prefix for site and station) and `files` lists the files with it.
+`acquisition-confounder` is always `info`. It is raised when an evaluated attribute has two or more distinct values and one of them occurs in a single split and is carried by at least 2 patients. Segmentation, report and radiotherapy files are not counted. `key` is the displayed value (a hash prefix for site and station) and `files` lists the files with it.
 
-The four metadata hygiene rules (the last four) only read header values. For `mixed-modality`, `inconsistent-series-geometry` and `duplicate-instance-number`, `key` is the `SeriesInstanceUID`; `burned-in-annotation` has a `null` key and lists every affected file in one finding. `inconsistent-series-geometry` lists only the files that differ from the most common value in the series and does not read per-frame geometry stored in functional groups of multi-frame files.
+The four metadata hygiene rules (the last four) only read header values. For `mixed-modality`, `inconsistent-series-geometry` and `duplicate-instance-number`, `key` is the `SeriesInstanceUID`; `burned-in-annotation` has a `null` key and lists every affected file in one finding. `inconsistent-series-geometry` lists only the files that differ from the most common value in the series (and reports nothing unless one value covers more than half of the series) and does not read per-frame geometry stored in functional groups of multi-frame files.
 
 ## Example
 
