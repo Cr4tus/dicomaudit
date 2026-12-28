@@ -139,7 +139,7 @@ pub(crate) fn patient_key(meta: &Meta) -> Option<String> {
     )
 }
 
-fn display_patient_key(key: &str, show_ids: bool) -> String {
+pub(crate) fn display_patient_key(key: &str, show_ids: bool) -> String {
     if show_ids {
         key.replace('\u{1f}', " @ ")
     } else {

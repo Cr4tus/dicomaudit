@@ -98,6 +98,20 @@ The demo files carry no `Modality` tag, so they show as `unknown`. Exit code is 
 | 1 | At least one finding at or above the `--fail-on` severity. |
 | 2 | Usage error or I/O error (missing root, unknown split, bad split map, unwritable stdout). |
 
+## Creating a split
+
+`dicomaudit split` reads the headers under `ROOT` (any layout, every `*.dcm` file) and writes a split map that `check --split-map` accepts. Files are grouped so that no group is spread over two splits, then whole groups are assigned to splits to match the ratios by file count.
+
+```sh
+dicomaudit split <ROOT> [--ratios 0.7,0.15,0.15] [--names train,val,test] [--seed N]
+                        [--group-by patient|study] [--output FILE]
+dicomaudit check <ROOT> --split-map map.json
+```
+
+Files are grouped by union-find over `PatientID` (with the issuer, as in `check`), `StudyInstanceUID`, `SeriesInstanceUID`, `FrameOfReferenceUID` and `SOPInstanceUID`, so files linked through any of these end up in the same split. With `--group-by study` the patient is not used, so one patient can appear in several splits and `check` will report `patient-overlap`. The output is deterministic: the same files, options and `--seed` give byte-identical JSON; the seed only breaks ties between groups of equal size.
+
+Progress and warnings go to stderr, the map to stdout (or `--output`). Unreadable files are skipped and counted. Files without the grouping key (`PatientID`, or `StudyInstanceUID` with `--group-by study`) are each their own group and are counted in a warning. If one group is more than twice the target size of the split it lands in, a warning names the group by a hash prefix and its file count; the output is still written. Exit code is 0 on success and 2 for usage or I/O errors.
+
 ## Rules
 
 Every finding has a stable rule id, a severity, a message and the files involved. Paths are relative to `ROOT`.

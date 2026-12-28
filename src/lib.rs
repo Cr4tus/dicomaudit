@@ -13,6 +13,7 @@ pub mod rules;
 pub mod sarif;
 pub mod scan;
 mod sha256;
+pub mod split;
 pub mod stats;
 
 #[cfg(test)]

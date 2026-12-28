@@ -865,6 +865,22 @@ fn stats_run(root: &Path, args: &[&str]) -> Run {
     }
 }
 
+// ---- split ----
+
+fn run_split(root: &Path, args: &[&str]) -> Run {
+    let out = bin()
+        .arg("split")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("run binary");
+    Run {
+        code: out.status.code().expect("exit code"),
+        stdout: String::from_utf8(out.stdout).expect("utf8 stdout"),
+        stderr: String::from_utf8(out.stderr).expect("utf8 stderr"),
+    }
+}
+
 fn stats_dataset() -> Ds {
     let ds = Ds::new();
     ds.add(
@@ -893,6 +909,26 @@ fn stats_dataset() -> Ds {
     )
     .add("val/c1.dcm", &Spec::new(4, None).modality("CT"));
     fs::write(ds.root().join("val/broken.dcm"), b"nope").unwrap();
+    ds
+}
+
+/// 12 patients with 3 files each in a flat folder, plus links between some patients.
+fn split_dataset() -> Ds {
+    let ds = Ds::new();
+    let mut n = 0;
+    for p in 0..12 {
+        for f in 0..3 {
+            n += 1;
+            let mut spec = Spec::new(n, Some(Image::new(n)))
+                .patient(&format!("PAT{p}"))
+                .study(&format!("1.{p}"))
+                .series(&format!("1.{p}.{f}"));
+            if p == 10 || p == 11 {
+                spec = spec.frame_of_ref("9.9"); // links patients 10 and 11
+            }
+            ds.add(&format!("all/p{p}_{f}.dcm"), &spec);
+        }
+    }
     ds
 }
 
@@ -1111,4 +1147,92 @@ fn stats_usage_and_io_errors_exit_2() {
     assert_eq!(stats_run(ds.root(), &["--splits", "nope"]).code, 2);
     assert_eq!(stats_run(ds.root(), &["--format", "xml"]).code, 2);
     assert_eq!(stats_run(ds.root(), &["--no-pixels"]).code, 2);
+}
+
+#[test]
+fn split_output_passes_check_without_header_findings() {
+    let ds = split_dataset();
+    let r = run_split(ds.root(), &["--seed", "3"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let map_path = ds.root().join("map.json");
+    fs::write(&map_path, &r.stdout).unwrap();
+    let map: BTreeMap<String, String> = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(map.len(), 36);
+    assert_eq!(map["all/p10_0.dcm"], map["all/p11_0.dcm"]);
+    let (code, v) = run_json(
+        ds.root(),
+        &["--split-map", map_path.to_str().unwrap(), "--no-pixels"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+}
+
+#[test]
+fn split_is_deterministic_and_writes_output_file() {
+    let ds = split_dataset();
+    let a = run_split(ds.root(), &["--seed", "5"]);
+    let b = run_split(ds.root(), &["--seed", "5"]);
+    assert_eq!(a.stdout, b.stdout);
+    let out = ds.root().join("out.json");
+    let c = run_split(
+        ds.root(),
+        &["--seed", "5", "--output", out.to_str().unwrap()],
+    );
+    assert_eq!(c.code, 0);
+    assert_eq!(c.stdout, "");
+    assert_eq!(fs::read_to_string(&out).unwrap(), a.stdout);
+}
+
+#[test]
+fn split_custom_names_and_ratios() {
+    let ds = split_dataset();
+    let r = run_split(ds.root(), &["--names", "a,b", "--ratios", "1,1"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let map: BTreeMap<String, String> = serde_json::from_str(&r.stdout).unwrap();
+    let a = map.values().filter(|s| *s == "a").count();
+    let b = map.values().filter(|s| *s == "b").count();
+    assert_eq!(a + b, 36);
+    assert!(a >= 12 && b >= 12, "{a} {b}");
+}
+
+#[test]
+fn split_warns_about_missing_ids_unreadable_files_and_big_groups() {
+    let ds = Ds::new();
+    ds.add("x/noid1.dcm", &Spec::new(1, None));
+    ds.add("x/noid2.dcm", &Spec::new(2, None));
+    for i in 0..30 {
+        ds.add(
+            &format!("big/{i}.dcm"),
+            &Spec::new(100 + i, None).patient("SECRET-BIG"),
+        );
+    }
+    ds.add("y/other.dcm", &Spec::new(3, None).patient("OTHER"));
+    fs::write(ds.root().join("y/bad.dcm"), b"not dicom").unwrap();
+    let r = run_split(ds.root(), &["--ratios", "0.2,0.4,0.4"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains("skipped 1 unreadable"), "{}", r.stderr);
+    assert!(
+        r.stderr.contains("2 file(s) have no PatientID"),
+        "{}",
+        r.stderr
+    );
+    assert!(r.stderr.contains("30 files"), "{}", r.stderr);
+    assert!(!r.stderr.contains("SECRET-BIG"));
+    let map: BTreeMap<String, String> = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(map.len(), 33);
+    assert!(!map.contains_key("y/bad.dcm"));
+}
+
+#[test]
+fn split_usage_and_io_errors_exit_two() {
+    let ds = split_dataset();
+    let missing = ds.root().join("nope");
+    assert_eq!(run_split(&missing, &[]).code, 2);
+    assert_eq!(run_split(ds.root(), &["--ratios", "1,1"]).code, 2);
+    assert_eq!(run_split(ds.root(), &["--group-by", "bogus"]).code, 2);
+    let out = ds.root().join("no/such/dir/out.json");
+    assert_eq!(
+        run_split(ds.root(), &["--output", out.to_str().unwrap()]).code,
+        2
+    );
 }

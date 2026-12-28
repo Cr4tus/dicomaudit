@@ -90,6 +90,32 @@ pub fn discover_folders(root: &Path, only: &[String]) -> Result<Vec<DatasetFile>
     Ok(files)
 }
 
+/// Discovers every `*.dcm` file under `root`, at any depth, with an empty
+/// split name. Used by `split`, which assigns the splits itself. Symlinks are
+/// not followed.
+pub fn discover_all(root: &Path) -> Result<Vec<DatasetFile>> {
+    if !root.is_dir() {
+        return Err(Error::NotADirectory(root.to_path_buf()));
+    }
+    let mut files = Vec::new();
+    for entry in WalkDir::new(root).follow_links(false) {
+        let entry = entry.map_err(|e| Error::Walk {
+            path: e.path().unwrap_or(root).to_path_buf(),
+            source: e.into(),
+        })?;
+        if entry.file_type().is_file() && is_dcm(entry.path()) {
+            let rel = entry.path().strip_prefix(root).unwrap_or(entry.path());
+            files.push(DatasetFile {
+                rel: rel_string(rel),
+                abs: entry.path().to_path_buf(),
+                split: String::new(),
+            });
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 /// Parses a split map (`{"relative/path.dcm": "train"}`) and resolves each
 /// entry under `root`. Entries are used as listed, whatever their extension.
 pub fn discover_split_map(root: &Path, map_path: &Path) -> Result<Vec<DatasetFile>> {
