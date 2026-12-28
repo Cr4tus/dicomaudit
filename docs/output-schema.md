@@ -81,3 +81,15 @@ Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-pa
   ]
 }
 ```
+
+## Split map
+
+`dicomaudit split` writes a JSON object from path (relative to `ROOT`, `/` separators) to split name, with keys in sorted order and a trailing newline. It is the format read by `check --split-map`.
+
+```json
+{
+  "a/1.dcm": "train",
+  "a/2.dcm": "train",
+  "b/1.dcm": "val"
+}
+```
