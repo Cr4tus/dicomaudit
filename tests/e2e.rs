@@ -780,3 +780,138 @@ impl WithImage for Spec {
         s
     }
 }
+
+// stats command
+
+fn stats_run(root: &Path, args: &[&str]) -> Run {
+    let out = bin()
+        .arg("stats")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("run binary");
+    Run {
+        code: out.status.code().expect("exit code"),
+        stdout: String::from_utf8(out.stdout).expect("utf8 stdout"),
+        stderr: String::from_utf8(out.stderr).expect("utf8 stderr"),
+    }
+}
+
+fn stats_dataset() -> Ds {
+    let ds = Ds::new();
+    ds.add(
+        "train/a1.dcm",
+        &Spec::new(1, None)
+            .patient("SECRET-A")
+            .study("2.25.1")
+            .series("2.25.11")
+            .modality("CT"),
+    )
+    .add(
+        "train/a2.dcm",
+        &Spec::new(2, None)
+            .patient("SECRET-A")
+            .study("2.25.1")
+            .series("2.25.12")
+            .modality("CT"),
+    )
+    .add(
+        "train/b1.dcm",
+        &Spec::new(3, Some(Image::new(3).frames(3)))
+            .patient("SECRET-B")
+            .study("2.25.2")
+            .series("2.25.21")
+            .modality("MR"),
+    )
+    .add("val/c1.dcm", &Spec::new(4, None).modality("CT"));
+    fs::write(ds.root().join("val/broken.dcm"), b"nope").unwrap();
+    ds
+}
+
+#[test]
+fn stats_json_counts_per_split_and_totals() {
+    let ds = stats_dataset();
+    let r = stats_run(ds.root(), &["--format", "json"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    let t = &v["splits"]["train"];
+    assert_eq!(t["files"], 3);
+    assert_eq!(t["patients"], 2);
+    assert_eq!(t["studies"], 2);
+    assert_eq!(t["series"], 3);
+    assert_eq!(t["instances"], 3);
+    assert_eq!(t["frames"], 5);
+    assert_eq!(t["modalities"]["CT"], 2);
+    assert_eq!(t["modalities"]["MR"], 1);
+    let val = &v["splits"]["val"];
+    assert_eq!(val["files"], 2);
+    assert_eq!(val["unreadable"], 1);
+    assert_eq!(val["patients"], 0);
+    assert_eq!(val["files_without_patient_id"], 1);
+    assert_eq!(v["totals"]["files"], 5);
+    assert_eq!(v["totals"]["patients"], 2);
+    assert_eq!(v["totals"]["modalities"]["CT"], 3);
+}
+
+#[test]
+fn stats_never_prints_patient_ids_and_is_deterministic() {
+    let ds = stats_dataset();
+    for fmt in ["text", "json", "markdown"] {
+        let a = stats_run(ds.root(), &["--format", fmt]);
+        let b = stats_run(ds.root(), &["--format", fmt]);
+        assert_eq!(a.code, 0);
+        assert_eq!(a.stdout, b.stdout, "{fmt}");
+        assert!(!a.stdout.to_lowercase().contains("secret"), "{fmt}");
+    }
+}
+
+#[test]
+fn stats_markdown_is_a_table() {
+    let ds = stats_dataset();
+    let r = stats_run(ds.root(), &["--format", "markdown"]);
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert_eq!(lines.len(), 5, "{}", r.stdout);
+    assert!(lines[0].starts_with("| Split |"));
+    assert!(lines[2].starts_with("| train | 3 | 0 | 2 |"));
+    assert!(lines[4].starts_with("| Total | 5 | 1 | 2 |"));
+}
+
+#[test]
+fn stats_text_is_default() {
+    let ds = stats_dataset();
+    let r = stats_run(ds.root(), &[]);
+    assert_eq!(r.code, 0);
+    assert!(r.stdout.starts_with("Split"));
+    assert!(r.stdout.contains("Total"));
+}
+
+#[test]
+fn stats_respects_splits_and_split_map() {
+    let ds = stats_dataset();
+    let r = stats_run(ds.root(), &["--splits", "train", "--format", "json"]);
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert!(v["splits"].get("val").is_none());
+    assert_eq!(v["totals"]["files"], 3);
+    assert_eq!(v["settings"]["splits"][0], "train");
+
+    let map = ds.root().join("map.json");
+    fs::write(&map, r#"{"train/a1.dcm":"x","val/c1.dcm":"y"}"#).unwrap();
+    let r = stats_run(
+        ds.root(),
+        &["--split-map", map.to_str().unwrap(), "--format", "json"],
+    );
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(v["splits"]["x"]["files"], 1);
+    assert_eq!(v["splits"]["y"]["files"], 1);
+    assert_eq!(v["settings"]["split_map"], true);
+}
+
+#[test]
+fn stats_usage_and_io_errors_exit_2() {
+    let ds = stats_dataset();
+    assert_eq!(stats_run(&ds.root().join("missing"), &[]).code, 2);
+    assert_eq!(stats_run(ds.root(), &["--splits", "nope"]).code, 2);
+    assert_eq!(stats_run(ds.root(), &["--format", "xml"]).code, 2);
+    assert_eq!(stats_run(ds.root(), &["--no-pixels"]).code, 2);
+}
