@@ -119,6 +119,7 @@ pub struct Spec {
     pub study: Option<String>,
     pub series: Option<String>,
     pub frame_of_ref: Option<String>,
+    pub modality: Option<String>,
     pub sop: String,
     pub image: Option<Image>,
     pub transfer_syntax: &'static str,
@@ -133,6 +134,7 @@ impl Spec {
             study: None,
             series: None,
             frame_of_ref: None,
+            modality: None,
             sop: format!("2.25.{n}"),
             image,
             transfer_syntax: uids::EXPLICIT_VR_LITTLE_ENDIAN,
@@ -156,6 +158,10 @@ impl Spec {
     }
     pub fn frame_of_ref(mut self, uid: &str) -> Self {
         self.frame_of_ref = Some(uid.to_string());
+        self
+    }
+    pub fn modality(mut self, m: &str) -> Self {
+        self.modality = Some(m.to_string());
         self
     }
     pub fn sop(mut self, uid: &str) -> Self {
@@ -201,6 +207,9 @@ pub fn build_object(spec: &Spec) -> InMemDicomObject {
     }
     if let Some(v) = &spec.frame_of_ref {
         els.push(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, v));
+    }
+    if let Some(v) = &spec.modality {
+        els.push(text(tags::MODALITY, VR::CS, v));
     }
     if let Some(img) = &spec.image {
         els.push(text(

@@ -24,6 +24,7 @@ pub struct Meta {
     pub series_uid: Option<String>,
     pub frame_of_reference_uid: Option<String>,
     pub sop_instance_uid: Option<String>,
+    pub modality: Option<String>,
     pub frames: u32,
 }
 
@@ -76,6 +77,7 @@ fn read_meta(obj: &DefaultDicomObject) -> Meta {
         series_uid: get_str(obj, tags::SERIES_INSTANCE_UID),
         frame_of_reference_uid: get_str(obj, tags::FRAME_OF_REFERENCE_UID),
         sop_instance_uid: get_str(obj, tags::SOP_INSTANCE_UID),
+        modality: get_str(obj, tags::MODALITY),
         frames: get_u32(obj, tags::NUMBER_OF_FRAMES).unwrap_or(1).max(1),
     }
 }
@@ -207,6 +209,21 @@ mod tests {
         assert_eq!(m.sop_instance_uid.as_deref(), Some("2.25.1"));
         assert_eq!(m.frames, 1);
         assert!(matches!(p, PixelOutcome::Hashed(_)));
+    }
+
+    #[test]
+    fn reads_modality() {
+        let d = tempfile::tempdir().unwrap();
+        write_dicom(&d.path().join("a.dcm"), &Spec::new(1, None).modality("CT"));
+        write_dicom(&d.path().join("b.dcm"), &Spec::new(2, None));
+        assert_eq!(
+            parsed(&read(d.path(), "a.dcm", false))
+                .0
+                .modality
+                .as_deref(),
+            Some("CT")
+        );
+        assert_eq!(parsed(&read(d.path(), "b.dcm", false)).0.modality, None);
     }
 
     #[test]
