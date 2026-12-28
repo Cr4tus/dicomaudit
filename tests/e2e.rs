@@ -902,6 +902,12 @@ fn scanner_ds() -> Ds {
         &lone(3, 3)
             .scanner("Siemens", "Flash")
             .institution("Mercy Clinic"),
+    )
+    .add(
+        "val/d.dcm",
+        &lone(4, 4)
+            .scanner("Siemens", "Flash")
+            .institution("Mercy Clinic"),
     );
     ds
 }
@@ -1020,7 +1026,7 @@ fn acquisition_text_report_has_a_per_split_table() {
         "{}",
         r.stdout
     );
-    assert!(r.stdout.contains("acquisition: scanner (3 of 3 files"));
+    assert!(r.stdout.contains("acquisition: scanner (4 of 4 files"));
     assert!(r.stdout.contains("GE / Revolution"));
     assert!(r.stdout.contains("train  val"));
 }

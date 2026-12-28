@@ -371,7 +371,8 @@ fn finding_for(rule: Rule, severity: Severity, message: String, rs: &[&Record]) 
 }
 
 /// Files that differ from the most common value of one attribute. Files
-/// without the attribute are ignored; ties go to the smaller value.
+/// without the attribute are ignored; ties go to the smaller value. Nothing
+/// is reported unless one value holds a strict majority.
 fn outliers<'a, T: Ord + Clone>(
     files: &[(&'a Record, &Meta)],
     get: impl Fn(&Meta) -> Option<T>,
@@ -392,6 +393,12 @@ fn outliers<'a, T: Ord + Clone>(
     else {
         return Vec::new();
     };
+    // Without a strict majority (for example a 3-plane localizer series with
+    // three orientations in equal parts) no value is the "normal" one.
+    let agreeing = vals.iter().filter(|(_, v)| same(v, &modal)).count();
+    if agreeing * 2 <= vals.len() {
+        return Vec::new();
+    }
     vals.into_iter()
         .filter(|(_, v)| !same(v, &modal))
         .map(|(r, _)| r)
@@ -1292,6 +1299,19 @@ mod tests {
         // Missing tags (multi-frame files) are skipped, not flagged.
         let missing = [base("a"), mk("b", None, None, None)];
         assert!(rule_findings(&missing, Rule::InconsistentSeriesGeometry).is_empty());
+    }
+
+    #[test]
+    fn localizer_with_three_planes_is_not_flagged() {
+        let planes = ["1\\0\\0\\0\\1\\0", "0\\1\\0\\0\\0\\1", "1\\0\\0\\0\\0\\1"];
+        let recs: Vec<Record> = (0..6)
+            .map(|i| {
+                series_rec(&format!("f{i}"), "loc", |m| {
+                    m.orientation = Some(planes[i % 3].into());
+                })
+            })
+            .collect();
+        assert!(rule_findings(&recs, Rule::InconsistentSeriesGeometry).is_empty());
     }
 
     #[test]

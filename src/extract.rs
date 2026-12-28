@@ -173,12 +173,22 @@ fn read_status(path: &Path, pixels: bool, orientation: bool) -> Status {
         Err(e) => return Status::Unreadable(describe(&e, path)),
     };
     let meta = read_meta(&obj);
-    let pixel = if pixels {
+    let pixel = if pixels && !is_derived_modality(meta.modality.as_deref()) {
         hash_pixels(&obj, meta.frames, orientation)
     } else {
         PixelOutcome::NotRequested
     };
     Status::Parsed { meta, pixel }
+}
+
+/// Modalities that hold derived or non-image objects (segmentations, reports,
+/// radiotherapy data). Their pixel data is not a picture to fingerprint, and
+/// they carry no scanner of their own.
+pub fn is_derived_modality(modality: Option<&str>) -> bool {
+    matches!(
+        modality.map(|m| m.trim().to_ascii_uppercase()).as_deref(),
+        Some("SEG" | "SR" | "PR" | "KO" | "DOC" | "REG" | "RTSTRUCT" | "RTPLAN" | "RTDOSE")
+    )
 }
 
 /// Reads one file. Never panics: a panic inside the DICOM parser is reported
@@ -242,6 +252,14 @@ mod tests {
         assert_eq!(m.sop_instance_uid.as_deref(), Some("2.25.1"));
         assert_eq!(m.frames, 1);
         assert!(matches!(p, PixelOutcome::Hashed(_)));
+    }
+
+    #[test]
+    fn derived_modalities_are_recognised() {
+        assert!(is_derived_modality(Some("SEG")));
+        assert!(is_derived_modality(Some(" rtstruct ")));
+        assert!(!is_derived_modality(Some("CT")));
+        assert!(!is_derived_modality(None));
     }
 
     #[test]

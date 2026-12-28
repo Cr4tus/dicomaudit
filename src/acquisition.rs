@@ -7,13 +7,18 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::extract::{Meta, Record, Status};
+use crate::extract::{Meta, Record, Status, is_derived_modality};
+use crate::rules::patient_key;
 use crate::rules::{Finding, Rule, Severity};
 use crate::sha256::sha256_hex;
 
 /// An attribute is only evaluated when at least this share (in percent) of
 /// the readable files carry it; otherwise missing tags would drown the report.
 pub const MIN_COVERAGE_PERCENT: usize = 80;
+
+/// A value is reported only when at least this many different patients carry
+/// it. A scanner that scanned one patient is in one split by definition.
+pub const MIN_PATIENTS: usize = 2;
 
 /// Counts of files per split for one value, e.g. one scanner model.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -74,6 +79,7 @@ const ATTRIBUTES: [Attribute; 3] = [
 
 struct Group<'a> {
     raw: String,
+    patients: BTreeSet<String>,
     files_by_split: BTreeMap<&'a str, Vec<&'a str>>,
 }
 
@@ -91,6 +97,9 @@ fn analyze_attribute(
         let Status::Parsed { meta, .. } = &r.status else {
             continue;
         };
+        if is_derived_modality(meta.modality.as_deref()) {
+            continue;
+        }
         total += 1;
         match (attr.value)(meta) {
             Some(raw) => {
@@ -99,8 +108,13 @@ fn analyze_attribute(
                     .entry(raw.trim().to_lowercase())
                     .or_insert_with(|| Group {
                         raw,
+                        patients: BTreeSet::new(),
                         files_by_split: BTreeMap::new(),
                     });
+                // A file without a patient ID counts as its own patient.
+                group
+                    .patients
+                    .insert(patient_key(meta).unwrap_or_else(|| r.rel.clone()));
                 group
                     .files_by_split
                     .entry(&r.split)
@@ -124,7 +138,7 @@ fn analyze_attribute(
     // A confounder needs a choice: with one value overall there is nothing to learn.
     if evaluated && groups.len() >= 2 {
         for (key, g) in &groups {
-            if g.files_by_split.len() != 1 {
+            if g.files_by_split.len() != 1 || g.patients.len() < MIN_PATIENTS {
                 continue;
             }
             let (split, files) = g.files_by_split.iter().next().expect("one split");
@@ -285,6 +299,7 @@ mod tests {
             rec("train", 3, Some(("Siemens", "Flash")), None),
             rec("test", 4, Some(("Siemens", "Flash")), None),
             rec("test", 5, Some(("Philips", "Ingenuity")), None),
+            rec("test", 6, Some(("Philips", "Ingenuity")), None),
         ];
         let (tables, findings) = analyze(&recs, false);
         let keys: Vec<_> = findings.iter().map(|f| f.key.clone().unwrap()).collect();
@@ -296,6 +311,48 @@ mod tests {
         assert!(scanner.evaluated);
         assert_eq!(scanner.values[0].files_by_split["train"], 2);
         assert_eq!(scanner.values[0].files_by_split["test"], 0);
+    }
+
+    #[test]
+    fn scanner_with_one_patient_is_not_reported() {
+        let with_pid = |split: &str, n: usize, maker: &str, pid: &str| {
+            let mut r = rec(split, n, Some((maker, "X")), None);
+            if let Status::Parsed { meta, .. } = &mut r.status {
+                meta.patient_id = Some(pid.into());
+            }
+            r
+        };
+        // Both scanners sit in one split; "GE" has two patients, "Philips" one.
+        let recs = [
+            with_pid("train", 1, "GE", "p1"),
+            with_pid("train", 2, "GE", "p2"),
+            with_pid("val", 3, "Siemens", "p3"),
+            with_pid("val", 4, "Siemens", "p4"),
+            with_pid("val", 5, "Philips", "p5"),
+            with_pid("val", 6, "Philips", "p5"),
+        ];
+        let keys: Vec<_> = analyze(&recs, false)
+            .1
+            .iter()
+            .map(|f| f.key.clone().unwrap())
+            .collect();
+        assert_eq!(keys, vec!["GE / X", "Siemens / X"]);
+    }
+
+    #[test]
+    fn derived_objects_do_not_count_as_scanners() {
+        let mut seg = rec("val", 9, Some(("QIICR", "dcmqi")), None);
+        if let Status::Parsed { meta, .. } = &mut seg.status {
+            meta.modality = Some("SEG".into());
+        }
+        let recs = [
+            rec("train", 1, Some(("GE", "Rev")), None),
+            rec("val", 2, Some(("GE", "Rev")), None),
+            seg,
+        ];
+        let (tables, findings) = analyze(&recs, false);
+        assert!(findings.is_empty());
+        assert_eq!(table(&tables, "scanner").files_total, 2);
     }
 
     #[test]
@@ -356,7 +413,9 @@ mod tests {
     fn site_is_hashed_unless_show_ids() {
         let recs = [
             rec("train", 1, None, Some("General Hospital")),
+            rec("train", 3, None, Some("General Hospital")),
             rec("val", 2, None, Some("Mercy Clinic")),
+            rec("val", 4, None, Some("Mercy Clinic")),
         ];
         let (tables, findings) = analyze(&recs, false);
         for f in &findings {
