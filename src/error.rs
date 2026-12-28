@@ -23,6 +23,8 @@ pub enum Error {
     SplitMapEscape(String),
     #[error("split map entry '{0}' does not exist")]
     SplitMapMissingFile(String),
+    #[error("invalid split options: {0}")]
+    SplitOptions(String),
     #[error("cannot write output: {0}")]
     Output(#[from] std::io::Error),
     #[error("cannot serialise report: {0}")]

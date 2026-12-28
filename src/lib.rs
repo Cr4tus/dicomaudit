@@ -11,6 +11,7 @@ pub mod report;
 pub mod rules;
 pub mod scan;
 mod sha256;
+pub mod split;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]

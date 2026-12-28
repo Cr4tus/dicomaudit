@@ -110,7 +110,7 @@ fn norm(s: &str) -> String {
 }
 
 /// Normalised patient key: case-folded ID, plus the issuer when present.
-fn patient_key(meta: &Meta) -> Option<String> {
+pub(crate) fn patient_key(meta: &Meta) -> Option<String> {
     let id = norm(meta.patient_id.as_deref()?);
     if id.is_empty() {
         return None;
@@ -123,7 +123,7 @@ fn patient_key(meta: &Meta) -> Option<String> {
     )
 }
 
-fn display_patient_key(key: &str, show_ids: bool) -> String {
+pub(crate) fn display_patient_key(key: &str, show_ids: bool) -> String {
     if show_ids {
         key.replace('\u{1f}', " @ ")
     } else {
