@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::acquisition;
 use crate::extract::{Meta, PixelOutcome, Record, Status};
 use crate::index::near_pairs;
 use crate::pixel::{PixelSig, confirm};
@@ -44,10 +45,11 @@ pub enum Rule {
     SopInstanceDuplicate,
     UndecodablePixels,
     PixelNearDuplicate,
+    AcquisitionConfounder,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 10] = [
+    pub const ALL: [Rule; 11] = [
         Rule::InsufficientSplits,
         Rule::UnreadableFile,
         Rule::MissingPatientId,
@@ -58,6 +60,7 @@ impl Rule {
         Rule::SopInstanceDuplicate,
         Rule::UndecodablePixels,
         Rule::PixelNearDuplicate,
+        Rule::AcquisitionConfounder,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -72,6 +75,7 @@ impl Rule {
             Rule::SopInstanceDuplicate => "sop-instance-duplicate",
             Rule::UndecodablePixels => "undecodable-pixels",
             Rule::PixelNearDuplicate => "pixel-near-duplicate",
+            Rule::AcquisitionConfounder => "acquisition-confounder",
         }
     }
 }
@@ -400,6 +404,7 @@ pub fn audit(records: &[Record], cfg: &RuleConfig) -> Vec<Finding> {
     }
 
     out.extend(pixel_findings(records, cfg.hash_threshold));
+    out.extend(acquisition::analyze(records, cfg.show_ids).1);
 
     out.sort_by(|a, b| {
         (a.rule, &a.files, &a.key, &a.message).cmp(&(b.rule, &b.files, &b.key, &b.message))

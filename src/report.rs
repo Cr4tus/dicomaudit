@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::acquisition::{self, AttributeTable};
 use crate::extract::Record;
 use crate::rules::{Finding, Rule, Severity};
 
@@ -37,10 +38,12 @@ pub struct Summary {
     pub findings_total: usize,
     pub findings_by_severity: SeverityCounts,
     pub findings_by_rule: BTreeMap<String, usize>,
+    /// Scanner, site and station counts per split; empty when no file parsed.
+    pub acquisition: Vec<AttributeTable>,
 }
 
 impl Summary {
-    pub fn new(records: &[Record], findings: &[Finding]) -> Self {
+    pub fn new(records: &[Record], findings: &[Finding], show_ids: bool) -> Self {
         let mut files_by_split = BTreeMap::new();
         for r in records {
             *files_by_split.entry(r.split.clone()).or_insert(0) += 1;
@@ -62,6 +65,7 @@ impl Summary {
                 info: count(Severity::Info),
             },
             findings_by_rule,
+            acquisition: acquisition::analyze(records, show_ids).0,
         }
     }
 }
@@ -142,6 +146,7 @@ pub fn render_text(summary: &Summary, findings: &[Finding], elapsed: Duration) -
             }
         }
     }
+    out.push_str(&acquisition::render_text(&summary.acquisition));
     let c = &summary.findings_by_severity;
     let _ = writeln!(
         out,
@@ -186,6 +191,7 @@ mod tests {
                 .iter()
                 .map(|f| (f.rule.as_str().to_string(), 1))
                 .collect(),
+            acquisition: Vec::new(),
         }
     }
 
@@ -213,7 +219,7 @@ Summary: 1 error, 0 warnings, 0 info in 1.23s
 
     #[test]
     fn text_with_no_findings_and_no_files() {
-        let s = Summary::new(&[], &[]);
+        let s = Summary::new(&[], &[], false);
         let text = render_text(&s, &[], Duration::ZERO);
         assert_eq!(
             text,
@@ -265,7 +271,8 @@ Summary: 1 error, 0 warnings, 0 info in 1.23s
     },
     "findings_by_rule": {
       "study-overlap": 1
-    }
+    },
+    "acquisition": []
   },
   "findings": [
     {
@@ -296,7 +303,7 @@ Summary: 1 error, 0 warnings, 0 info in 1.23s
             finding(Rule::PixelNearDuplicate, Severity::Info, &["c"]),
         ];
         let recs = [];
-        let s = Summary::new(&recs, &f);
+        let s = Summary::new(&recs, &f, false);
         assert_eq!(s.findings_total, 3);
         assert_eq!(s.findings_by_severity.warning, 1);
         assert_eq!(s.findings_by_rule["pixel-near-duplicate"], 1);

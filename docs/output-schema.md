@@ -22,7 +22,7 @@ The output contains no timing and no absolute paths. For the same dataset and op
 | `split_map` | boolean | Whether `--split-map` was used. |
 | `hash_threshold` | integer | Hamming threshold in effect. |
 | `pixels` | boolean | `false` with `--no-pixels`. |
-| `show_ids` | boolean | Whether raw patient identifiers were requested. |
+| `show_ids` | boolean | Whether raw patient identifiers, institution and station names were requested. |
 | `fail_on` | string | `"error"`, `"warning"` or `"never"`. |
 
 ## `summary`
@@ -34,6 +34,20 @@ The output contains no timing and no absolute paths. For the same dataset and op
 | `findings_total` | integer | Length of `findings`. |
 | `findings_by_severity` | object | Integer counts for `error`, `warning`, `info`. |
 | `findings_by_rule` | object | Rule id to count; only rules with findings appear. |
+| `acquisition` | array | One table per attribute, see below. Empty when no file could be read. Added after schema 1 was published; it is additive, so the version is unchanged. |
+
+## `summary.acquisition`
+
+Three objects, in the order `scanner`, `site`, `station`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `attribute` | string | `"scanner"` (Manufacturer 0008,0070 plus ManufacturerModelName 0008,1090), `"site"` (InstitutionName 0008,0080) or `"station"` (StationName 0008,1010). |
+| `files_total` | integer | Readable files. |
+| `files_with_value` | integer | Readable files that have the tag. |
+| `evaluated` | boolean | `true` when at least 80 percent of the readable files have the tag and there are two or more splits. Only then can `acquisition-confounder` findings appear. |
+| `values` | array | One object per distinct value (compared trimmed and case-insensitively), sorted by lower-cased value. `value` is a string and `files_by_split` maps every split to a file count, 0 included. For `site` and `station`, `value` is an 8-hex SHA-256 prefix of the lower-cased name, or the name itself with `--show-ids`. Manufacturer and model are always raw. |
+| `missing_by_split` | object | Split name to the number of readable files without the tag. |
 
 ## Finding
 
@@ -46,7 +60,9 @@ The output contains no timing and no absolute paths. For the same dataset and op
 | `splits` | array of strings | Splits involved, sorted. |
 | `key` | string or `null` | The linking value: for `patient-overlap` a hash prefix (or the normalised identifier with `--show-ids`); for the UID overlap rules and `sop-instance-duplicate` the UID; otherwise `null`. |
 
-Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-patient-id`, `patient-overlap`, `study-overlap`, `series-overlap`, `frame-of-reference-overlap`, `sop-instance-duplicate`, `undecodable-pixels`, `pixel-near-duplicate`.
+Rule ids, in report order: `insufficient-splits`, `unreadable-file`, `missing-patient-id`, `patient-overlap`, `study-overlap`, `series-overlap`, `frame-of-reference-overlap`, `sop-instance-duplicate`, `undecodable-pixels`, `pixel-near-duplicate`, `acquisition-confounder`.
+
+`acquisition-confounder` is always `info`. It is raised when an evaluated attribute has two or more distinct values and one of them occurs in a single split. `key` is the displayed value (a hash prefix for site and station) and `files` lists the files with it.
 
 ## Example
 

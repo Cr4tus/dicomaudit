@@ -78,7 +78,7 @@ pub struct CheckArgs {
     /// Exit with 1 when a finding of at least this severity exists
     #[arg(long, value_enum, default_value = "error")]
     pub fail_on: FailOn,
-    /// Print raw patient identifiers instead of hash prefixes
+    /// Print raw patient, institution and station names instead of hash prefixes
     #[arg(long)]
     pub show_ids: bool,
 }
@@ -106,7 +106,7 @@ pub fn run_check(args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
         show_ids: args.show_ids,
     };
     let findings = audit(&records, &cfg);
-    let summary = Summary::new(&records, &findings);
+    let summary = Summary::new(&records, &findings, args.show_ids);
     match args.format {
         Format::Text => {
             out.write_all(render_text(&summary, &findings, start.elapsed()).as_bytes())?
