@@ -780,3 +780,44 @@ impl WithImage for Spec {
         s
     }
 }
+
+#[test]
+fn sarif_output_is_valid_deterministic_and_hides_ids() {
+    let ds = Ds::new();
+    ds.add("train/a.dcm", &lone(1, 1).patient("SECRET-77"))
+        .add("val/b.dcm", &lone(2, 50).patient("SECRET-77"))
+        .add("test/c.dcm", &lone(3, 90));
+    let one = run(ds.root(), &["--format", "sarif"]);
+    let two = run_with(
+        ds.root(),
+        &["--format", "sarif"],
+        &[("RAYON_NUM_THREADS", "1")],
+    );
+    assert_eq!(one.code, 1);
+    assert_eq!(one.stdout, two.stdout);
+    assert!(!one.stdout.contains("SECRET-77"));
+    let v: Value = serde_json::from_str(&one.stdout).unwrap();
+    assert_eq!(v["version"], "2.1.0");
+    let run0 = &v["runs"][0];
+    assert_eq!(run0["tool"]["driver"]["name"], "dicomaudit");
+    let results = run0["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["ruleId"], "patient-overlap");
+    assert_eq!(results[0]["level"], "error");
+    let uris: Vec<&str> = results[0]["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            l["physicalLocation"]["artifactLocation"]["uri"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(uris, ["train/a.dcm", "val/b.dcm"]);
+    assert_eq!(results[0]["properties"]["key"].as_str().unwrap().len(), 8);
+
+    let shown = run(ds.root(), &["--format", "sarif", "--show-ids"]);
+    let v: Value = serde_json::from_str(&shown.stdout).unwrap();
+    assert_eq!(v["runs"][0]["results"][0]["properties"]["key"], "secret-77");
+}
