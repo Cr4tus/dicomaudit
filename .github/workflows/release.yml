@@ -1,0 +1,88 @@
+name: Release
+
+# Builds binaries for a version tag and attaches them to a draft GitHub
+# Release. Nothing is published to crates.io. Run it by hand to test the
+# builds without creating a release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: tar.gz }
+          - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.gz }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, ext: tar.gz }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: zip }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --no-self-update
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          REF_NAME: ${{ github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
+        run: |
+          name="dicomaudit-${REF_NAME}-${TARGET}"
+          mkdir "$name"
+          bin=dicomaudit
+          [ "$EXT" = zip ] && bin=dicomaudit.exe
+          cp "target/${TARGET}/release/${bin}" LICENSE README.md "$name/"
+          if [ "$EXT" = zip ]; then
+            7z a "${name}.zip" "$name" > /dev/null
+          else
+            tar czf "${name}.tar.gz" "$name"
+          fi
+          if command -v sha256sum > /dev/null; then
+            sha256sum "${name}.${EXT}" > "${name}.${EXT}.sha256"
+          else
+            shasum -a 256 "${name}.${EXT}" > "${name}.${EXT}.sha256"
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: dicomaudit-${{ matrix.target }}
+          path: |
+            dicomaudit-*.tar.gz
+            dicomaudit-*.zip
+            dicomaudit-*.sha256
+          if-no-files-found: error
+
+  release:
+    name: draft release
+    # Tags only: a manual run stops after the build job.
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Combine checksums
+        run: cd dist && cat ./*.sha256 > SHA256SUMS && rm -- *.sha256
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --generate-notes
