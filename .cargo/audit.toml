@@ -1,0 +1,15 @@
+# All three advisories are "unmaintained" notices, not vulnerabilities.
+# Re-check after each dicom-rs release and remove entries that are gone.
+[advisories]
+ignore = [
+    # chrono: required by dicom-core 0.10.1 (date/time value types). No patched
+    # release exists; the advisory suggests jiff or time. Upstream: https://github.com/Enet4/dicom-rs
+    "RUSTSEC-2026-0543",
+    # encoding: required by dicom-encoding 0.10.1 for text charsets. Upstream
+    # issue https://github.com/Enet4/dicom-rs/issues/577, proposed fix PR #853.
+    "RUSTSEC-2021-0153",
+    # paste: only in Cargo.lock via the optional avif support of `image`
+    # (rav1e -> ravif). dicom-pixeldata's `image` feature is off, so it is not
+    # compiled: `cargo tree -i paste` prints nothing.
+    "RUSTSEC-2024-0436",
+]
