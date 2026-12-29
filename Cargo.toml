@@ -2,9 +2,14 @@
 name = "dicomaudit"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Audit DICOM datasets for train/val/test leakage"
 license = "MIT"
 repository = "https://github.com/Cr4tus/dicomaudit"
+readme = "README.md"
+keywords = ["dicom", "medical-imaging", "data-leakage", "dataset", "audit"]
+categories = ["command-line-utilities", "science"]
+exclude = [".github/", "deny.toml", "examples/"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
