@@ -1,5 +1,7 @@
 # dicomaudit
 
+[![CI](https://github.com/Cr4tus/dicomaudit/actions/workflows/ci.yml/badge.svg)](https://github.com/Cr4tus/dicomaudit/actions/workflows/ci.yml)
+
 `dicomaudit` checks a folder of DICOM images for leakage between the train, validation and test splits. It is a command-line tool written in Rust.
 
 Status: v0.1, early. Not published to crates.io. Not a medical device.
@@ -224,7 +226,9 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
 ```
 
-Test fixtures are generated at test time; no DICOM files are committed.
+Test fixtures are generated at test time; no DICOM files are committed. The minimum supported Rust version is 1.88.
+
+CI runs these checks on Linux, macOS and Windows, plus a weekly `cargo deny` check of advisories and licenses. Pushing a `v*` tag builds release binaries and attaches them to a draft GitHub release. The workflows are in [.github/workflows](.github/workflows). Windows test results are not yet confirmed.
 
 ## License
 
